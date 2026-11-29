@@ -2470,6 +2470,70 @@ namespace star
             g_cameraSetup(rdram, ctx, runtime); // nothing after the call
         }
 
+        // STAR 2026-11-29: the game's own SCREEN RATIO option and the widescreen setting are one switch (GitHub issue
+        // 1: a player chose 16:9 in the game's options and got the picture squeezed into the 4:3 window, as a PS2
+        // gives it to a 4:3 TV).
+        //
+        // The game's options are a block of 16 bytes (the pointer at 0x201e10; + 2 = the ratio: 0 = 4:3, 1 = 16:9,
+        // 2 = 16:9(LB), a letterbox for 4:3 screens, which stays the game's own business). Every frame FUN_0018a200
+        // copies the block into a working copy at 0x4a1070 (FUN_0018e460), runs the screen state's routine, and
+        // copies the working copy back (FUN_0018e450); the options screen's SCREEN SETTING page (FUN_0018f0d0) changes
+        // the working copy's byte when the player presses left or right on SCREEN RATIO. So, at FUN_0018e450:
+        //   - the page ran this frame and the working copy's ratio is not the block's: the player has changed it
+        //     -> the widescreen setting follows (16:9 = on, the other two = off) and is saved like a change in the
+        //     F2 menu;
+        //   - else the working copy is made to say what the setting says: the game's options screen shows it, and
+        //     the game's saves carry it. (A save that is loaded with another ratio does not change the setting.)
+        constexpr uint32_t kOptionsApply = 0x18E450u, kScreenPage = 0x18F0D0u, kOptionsCopy = 0x4A1070u, kOptionsBlockPointer = 0x201E10u;
+        PS2Runtime::RecompiledFunction g_optionsApply = nullptr, g_screenPage = nullptr;
+        bool g_screenPageRan = false; // the game thread
+
+        void screenPageHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            g_screenPageRan = true;
+            g_screenPage(rdram, ctx, runtime); // nothing after the call
+        }
+
+        void optionsApplyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            bool page = g_screenPageRan;
+            g_screenPageRan = false;
+            const uint32_t block = guestWord(rdram, kOptionsBlockPointer) & 0x1FFFFFFFu;
+            if (inRam(block) && block != 0u)
+            {
+                // STAR_RATIO_TEST=<frame>:<ratio> (a test): as if the player had set the ratio on the options screen in that frame
+                static const std::pair<long, int> test = []
+                {
+                    long frame = -1;
+                    int ratio = 0;
+                    if (const char *v = std::getenv("STAR_RATIO_TEST"))
+                        if (std::sscanf(v, "%ld:%d", &frame, &ratio) != 2)
+                            frame = -1;
+                    return std::make_pair(frame, ratio);
+                }();
+                static long frames = 0;
+                if (++frames == test.first)
+                {
+                    rdram[kOptionsCopy + 2u] = static_cast<uint8_t>(test.second);
+                    page = true;
+                }
+                const uint8_t was = rdram[block + 2u], now = rdram[kOptionsCopy + 2u];
+                const bool wide = live().wideScreen.load(std::memory_order_relaxed);
+                if (page && now != was)
+                {
+                    if ((now == 1u) != wide)
+                    {
+                        live().wideScreen.store(now == 1u, std::memory_order_relaxed);
+                        saveSettingsNow();
+                    }
+                    std::printf("[STAR option] the game's SCREEN RATIO set to %u: widescreen %s%c", now, now == 1u ? "on" : "off", 10);
+                }
+                else if ((now == 1u) != wide)
+                    rdram[kOptionsCopy + 2u] = wide ? 1u : 0u;
+            }
+            g_optionsApply(rdram, ctx, runtime); // nothing after the call
+        }
+
         void cameraUpdateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t back = getRegU32(ctx, 31);
@@ -2760,6 +2824,14 @@ namespace star
                                 replace(runtime, kCameraUpdate, &cameraUpdateHook, g_cameraUpdate);
             std::printf("[STAR option] wide screen %s, field of view %d%% (switches: %s, %s)%c", live().wideScreen.load() ? "on" : "off",
                         live().fovPercent.load(), mode ? "installed" : "NOT installed", camera ? "installed" : "NOT installed", 10);
+            // (STAR_RATIO_LINK=0, a test: the game's SCREEN RATIO option and the setting apart, as before)
+            if (const char *link = std::getenv("STAR_RATIO_LINK"); !(link && *link == '0'))
+            {
+                const bool ratio = replace(runtime, kOptionsApply, &optionsApplyHook, g_optionsApply) &&
+                                   replace(runtime, kScreenPage, &screenPageHook, g_screenPage);
+                std::printf("[STAR option] the game's SCREEN RATIO option and the widescreen setting are one switch (%s)%c",
+                            ratio ? "installed" : "NOT installed", 10);
+            }
         }
         const bool sound = replace(runtime, kServerThread, &serverThreadHook, g_serverThread) &&
                            replace(runtime, kSoundCommand, &soundCommandHook, g_soundCommand);

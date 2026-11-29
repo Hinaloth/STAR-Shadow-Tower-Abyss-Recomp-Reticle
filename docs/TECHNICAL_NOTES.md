@@ -544,6 +544,25 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
   and what begins in the left half to the left, the rest to the right), so the HUD stays in its corners. Left
   alone: pieces wholly off the screen (drawn into GS memory as textures) and a single piece as wide as the screen.
   `STAR_WIDE_HUD=0`: the 2D as the game sends it (stretched, as on a PS2).
+- **The 2D still ends at the game's screen edges (`cutQuad`).** The menus park pieces beside the screen and slide
+  plates in from there; brought towards the middle, what lay beyond the 4:3 edge stood in the free space at the
+  sides (a plate's far end, a stray scroll bar). For everything but the HUD's batches, each quad (four vertices of
+  the strip) that lies wholly beside the screen stays where it is, and one that crosses an edge is cut there, its
+  texture's place (UV or ST, the qword in front of each vertex) cut with it. `STAR_WIDE_QUAD_LOG=1` lists the
+  batches that reach beyond the right edge.
+- **The game's own SCREEN RATIO option and the setting are one switch (`optionsApplyHook`, game_fixes.cpp).** The
+  game's options are a block of 16 bytes (the pointer at 0x201e10; +2 = the ratio: 0 = 4:3, 1 = 16:9, 2 =
+  16:9(LB), a letterbox for 4:3 screens; +0 brightness, +1 the sound mode, +3 vibration, +4 / +5 the volumes, +7
+  the control type, +8 the move effect). Every frame `FUN_0018a200` copies the block into a working copy at
+  0x4a1070 (`FUN_0018e460`), runs the screen state's routine (state 13 is the options screen, `FUN_0018eae0`; its
+  SCREEN SETTING page `FUN_0018f0d0` changes the working copy), and copies it back (`FUN_0018e450`). At that last
+  step: if the page ran this frame and the ratio is no longer the block's, the player has changed it and the
+  setting follows (16:9 = on, the other two = off; saved like a change in the F2 menu); otherwise the working
+  copy is made to say what the setting says, so the game's screen shows it and a loaded save does not change it.
+  A player who chose 16:9 in the game's options used to get the game's anamorphic picture in the 4:3 window (the
+  first GitHub issue). `STAR_RATIO_LINK=0`: the two apart; `STAR_RATIO_TEST=<frame>:<ratio>`: as if set in the game.
+  The pause menu's list: ITEM, EQUIPMENT, DATABOOK, LOAD GAME, OPTION; OPTION's: SOUND SETTING, SCREEN SETTING
+  (MOVE EFFECT, SCREEN RATIO, BRIGHTNESS), CONTROLLER SETTING, QUIT GAME.
 - **Which batches are the HUD's is told where they are made (`game_fixes.cpp`, `batchHook`).** The game draws
   its whole 2D layer in `FUN_00189f40`, which calls a drawer by screen state (the word at gp - 0x7e80: 18 play, 20
   the pause menu, 21 items, 22 equipment; tables at 0x1f2930 and 0x1f2880). Play's drawer `FUN_0019a8b0` draws two

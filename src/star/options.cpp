@@ -35,11 +35,12 @@ namespace star::options
                           {"5", "5x  3200x2240"},
                           {"6", "6x  3840x2688"}},
                          false, "3", {"1", "3", "3"}});
-            // (2026-11-29, a trial after players asked: the game's own 16:9 mode, shown at 16:9. Off everywhere until the
-            // user has seen it.)
+            // (2026-11-29, after players asked: the game's own 16:9 mode, shown at 16:9. Off in every preset. One switch
+            // with the game's own SCREEN RATIO option: game_fixes.cpp, optionsApplyHook.)
             t.push_back({"widescreen", Page::Graphics, "Picture", "Widescreen (16:9)",
                          "Fills a 16:9 screen: the view keeps its height and shows more at the sides. The HUD stays in its "
-                         "corners; menus and text keep their shape in the middle of the screen.",
+                         "corners; menus and text keep their shape in the middle of the screen. The same switch as SCREEN "
+                         "RATIO in the game's own options.",
                          kOnOff, true, "off", {"off", "off", "off"}});
             t.push_back({"fxaa", Page::Graphics, "Picture", "FXAA", "Smooths the jagged edges that are left. Softens the picture slightly.", kOnOff,
                          true, "on", {"off", "on", "on"}});

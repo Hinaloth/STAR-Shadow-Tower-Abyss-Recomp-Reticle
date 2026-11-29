@@ -658,6 +658,11 @@ namespace star
         }
     }
 
+    void saveSettingsNow()
+    {
+        save();
+    }
+
     std::string settingsSnapshot()
     {
         std::string text;

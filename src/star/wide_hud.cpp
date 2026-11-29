@@ -11,6 +11,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
 #include <vector>
 
 // STAR 2026-11-29: the HUD in widescreen (wide_hud.h).
@@ -29,6 +30,10 @@ namespace star
         {
             uint32_t at; // the qword's place in the packet
             int x, y;    // GS units: 16 to a pixel, the screen from 1728 x 1824
+            // the vertex's place in its texture: the qword in front of it that holds it (0: none), and its kind
+            // (the GIF's register: 2 = ST, two floats; 3 = UV, two 10.4 numbers)
+            uint32_t textureAt = 0;
+            uint32_t textureKind = 0;
         };
 
         // The vertices (XYZ2 / XYZF2, with or without a kick) of a PATH1 packet of PACKED tags, and its primitive.
@@ -37,7 +42,7 @@ namespace star
         {
             vertices.clear();
             prim = 0xFFFFFFFFu;
-            uint32_t at = 0;
+            uint32_t at = 0, textureAt = 0, textureKind = 0;
             while (at + 16u <= size)
             {
                 uint64_t lo = 0, hi = 0;
@@ -62,7 +67,15 @@ namespace star
                         uint32_t w[4];
                         std::memcpy(w, packet + at, 16);
                         if (reg == 4u || reg == 5u || reg == 0xCu || reg == 0xDu)
-                            vertices.push_back({at, static_cast<int>(w[0] & 0xFFFFu), static_cast<int>(w[1] & 0xFFFFu)});
+                        {
+                            vertices.push_back({at, static_cast<int>(w[0] & 0xFFFFu), static_cast<int>(w[1] & 0xFFFFu), textureAt, textureKind});
+                            textureAt = textureKind = 0u;
+                        }
+                        else if (reg == 2u || reg == 3u)
+                        {
+                            textureAt = at;
+                            textureKind = reg;
+                        }
                         else if (reg == 0u)
                             prim = w[0] & 0x7FFu;
                         else if (reg == 0xEu && (w[2] & 0xFFu) == 0u)
@@ -129,6 +142,57 @@ namespace star
         constexpr uint32_t kQuadKick = 0x3C50u;
         constexpr int kLeft = 1728 * 16, kTop = 1824 * 16, kWidth = 640 * 16, kHeight = 448 * 16;
 
+        // A quad of the 2D layer (four vertices, upright: every x is one of two) that crosses a side edge of the
+        // game's screen is cut at the edge: the two vertices beyond it come to it, each with the texture's place
+        // that lies there on the way to its partner at the same height. (A quad that is turned, or whose texture
+        // places this cannot read, is left whole.)
+        void cutQuad(uint8_t *packet, Vertex *quad, int x0, int x1, int edge, bool low)
+        {
+            const int beyond = low ? x0 : x1, inside = low ? x1 : x0;
+            if (beyond == inside)
+                return;
+            Vertex *partner[4] = {nullptr, nullptr, nullptr, nullptr};
+            for (int i = 0; i < 4; ++i)
+            {
+                if (quad[i].x != x0 && quad[i].x != x1)
+                    return;
+                if (quad[i].x != beyond)
+                    continue;
+                for (int k = 0; k < 4; ++k)
+                    if (quad[k].x == inside && quad[k].y == quad[i].y)
+                        partner[i] = &quad[k];
+                if (!partner[i] || quad[i].textureAt == 0u || partner[i]->textureAt == 0u || quad[i].textureKind != partner[i]->textureKind)
+                    return;
+            }
+            const double part = static_cast<double>(edge - inside) / static_cast<double>(beyond - inside); // of the way from the partner
+            for (int i = 0; i < 4; ++i)
+            {
+                if (!partner[i])
+                    continue;
+                uint32_t mine[2], theirs[2];
+                std::memcpy(mine, packet + quad[i].textureAt, 8);
+                std::memcpy(theirs, packet + partner[i]->textureAt, 8);
+                for (int c = 0; c < 2; ++c)
+                {
+                    if (quad[i].textureKind == 3u)
+                    {
+                        const double a = static_cast<double>(theirs[c] & 0x3FFFu), b = static_cast<double>(mine[c] & 0x3FFFu);
+                        mine[c] = (mine[c] & ~0x3FFFu) | (static_cast<uint32_t>(a + (b - a) * part + 0.5) & 0x3FFFu);
+                    }
+                    else
+                    {
+                        float a = 0.0f, b = 0.0f;
+                        std::memcpy(&a, &theirs[c], 4);
+                        std::memcpy(&b, &mine[c], 4);
+                        const float at = static_cast<float>(a + (b - a) * part);
+                        std::memcpy(&mine[c], &at, 4);
+                    }
+                }
+                std::memcpy(packet + quad[i].textureAt, mine, 8);
+                quad[i].x = edge;
+            }
+        }
+
         void narrow(uint8_t *packet, uint32_t size)
         {
             thread_local std::vector<Vertex> vertices; // (per thread: a frame's passes run on several, runtime/ps2_pass_helpers.h)
@@ -171,8 +235,49 @@ namespace star
                                 x1 / 16.0 - 1728.0, y0 / 16.0 - 1824.0, y1 / 16.0 - 1824.0, pivot == kLeft ? "left" : "right", 10);
                 }
             }
-            for (const Vertex &v : vertices)
+            // The game's 2D ends at the screen's edges; in the middle of a wider screen, what lay beyond them would
+            // stand in the free space at the sides (the far end of a menu's plate, a list's scroll bar parked beside
+            // the screen). So, for everything but the HUD's batches, quad by quad (four vertices of the strip): a
+            // quad wholly beside the screen stays where it is, and one that crosses an edge is cut there (cutQuad).
+            const bool quads = pivot == kLeft + kWidth / 2 && vertices.size() % 4u == 0u;
+            // STAR_WIDE_QUAD_LOG=1 (a diagnostic): the batches that reach beyond the screen's right edge, quad by quad
+            if (static const bool log = [] { const char *e = std::getenv("STAR_WIDE_QUAD_LOG"); return e && *e == '1'; }(); log && x1 > kLeft + kWidth)
             {
+                static std::vector<std::string> seen; // (each kind once, the first eighty)
+                if (seen.size() < 80u)
+                {
+                    std::string text;
+                    for (size_t i = 0; i + 3u < vertices.size(); i += 4u)
+                    {
+                        char one[64];
+                        std::snprintf(one, sizeof(one), " [%.0f %.0f %.0f %.0f]", vertices[i].x / 16.0 - 1728.0, vertices[i + 1u].x / 16.0 - 1728.0,
+                                      vertices[i + 2u].x / 16.0 - 1728.0, vertices[i + 3u].x / 16.0 - 1728.0);
+                        text += one;
+                    }
+                    if (std::find(seen.begin(), seen.end(), text) == seen.end())
+                    {
+                        seen.push_back(text);
+                        std::printf("[wide] %zu vertices, prim %03x, y %.0f..%.0f:%s%c", vertices.size(), prim, y0 / 16.0 - 1824.0, y1 / 16.0 - 1824.0, text.c_str(), 10);
+                    }
+                }
+            }
+            for (size_t i = 0; i < vertices.size(); ++i)
+            {
+                if (quads && i % 4u == 0u)
+                {
+                    const int q0 = std::min(std::min(vertices[i].x, vertices[i + 1u].x), std::min(vertices[i + 2u].x, vertices[i + 3u].x));
+                    const int q1 = std::max(std::max(vertices[i].x, vertices[i + 1u].x), std::max(vertices[i + 2u].x, vertices[i + 3u].x));
+                    if (q1 <= kLeft || q0 >= kLeft + kWidth)
+                    {
+                        i += 3u;
+                        continue;
+                    }
+                    if (q0 < kLeft)
+                        cutQuad(packet, &vertices[i], q0, q1, kLeft, true);
+                    if (q1 > kLeft + kWidth)
+                        cutQuad(packet, &vertices[i], q0, q1, kLeft + kWidth, false);
+                }
+                const Vertex &v = vertices[i];
                 const int x = pivot + ((v.x - pivot) * 3) / 4;
                 uint32_t word = 0;
                 std::memcpy(&word, packet + v.at, 4);

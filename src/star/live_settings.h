@@ -59,6 +59,9 @@ namespace star
     // Every setting as it is at this moment (the F2 menu may have changed them since the start), "name = value" lines,
     // without the disc image's place: written into an F1 catch as settings.txt.
     std::string settingsSnapshot();
+    // After a change of live() made outside the F2 menu (game_fixes.cpp: the game's own SCREEN RATIO option): written
+    // to the settings file as a change in the menu is (the player's own set from then on).
+    void saveSettingsNow();
     // After live().mouseKeyboard changed: the mouse is captured for the game, or left alone (game_fixes.cpp).
     void applyMouseKeyboard();
 }
