@@ -52,11 +52,55 @@ std::atomic<bool> g_ps2xDumpKeys{true};
 #include <limits>
 #include <chrono>
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <sstream>
 #include <rlgl.h>
+
+// STAR 2026-11-29: PS2X_VU1_PROFILE=1 (a diagnostic): the host's time and the VU cycles of every VU1 run by the
+// address it starts at (MSCAL) or goes on from (MSCNT, marked +), printed every 5 seconds. The VU thread only.
+namespace
+{
+    bool vu1ProfileOn()
+    {
+        static const bool on = [] { const char *v = std::getenv("PS2X_VU1_PROFILE"); return v && *v == '1'; }();
+        return on;
+    }
+    long long vu1ProfileNow()
+    {
+        return vu1ProfileOn() ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() : 0ll;
+    }
+    void vu1ProfileNote(uint32_t pc, bool resumed, long long start, uint64_t cycles)
+    {
+        if (!vu1ProfileOn())
+            return;
+        struct Entry { uint64_t calls = 0, cycles = 0; long long ns = 0; };
+        static std::map<uint32_t, Entry> entries;
+        static long long last = 0;
+        const long long now = vu1ProfileNow();
+        Entry &entry = entries[pc | (resumed ? 0x80000000u : 0u)];
+        ++entry.calls;
+        entry.cycles += cycles;
+        entry.ns += now - start;
+        if (last == 0)
+            last = now;
+        if (now - last < 5000000000ll)
+            return;
+        long long total = 0;
+        for (const auto &[key, e] : entries)
+            total += e.ns;
+        for (const auto &[key, e] : entries)
+            std::fprintf(stderr, "[vu1-profile] %s%04x: %5.1f%% of the time, %.1f ms a second, %llu calls a second, %llu cycles a call, %.2f ns a cycle\n",
+                         (key & 0x80000000u) ? "+" : " ", key & 0xFFFFu, 100.0 * static_cast<double>(e.ns) / static_cast<double>(total ? total : 1),
+                         static_cast<double>(e.ns) / 5e6, static_cast<unsigned long long>(e.calls / 5u),
+                         static_cast<unsigned long long>(e.cycles / (e.calls ? e.calls : 1u)), e.cycles ? static_cast<double>(e.ns) / static_cast<double>(e.cycles) : 0.0);
+        std::fflush(stderr);
+        entries.clear();
+        last = now;
+    }
+}
 
 namespace ps2_stubs
 {
@@ -1102,9 +1146,11 @@ bool PS2Runtime::syncCoreSubsystems()
                                      m_vu1.state().dBitEnabled = (fbrst & (1u << 10)) != 0u;
                                      m_vu1.state().tBitEnabled = (fbrst & (1u << 11)) != 0u;
                                      const uint64_t vu1Start = m_vu1.state().cycles;
+                                     const long long profileStart = vu1ProfileNow(); // STAR 2026-11-29: PS2X_VU1_PROFILE
                                      m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, startPC, top, itop, kVu1Slice);
+                                     vu1ProfileNote(startPC, false, profileStart, m_vu1.state().cycles - vu1Start);
                                      finishVu1Program(m_vu1, m_memory, m_gs, top, itop, "MSCAL", startPC, vu1Start);
                                      if (cpuContext)
                                          cpuContext->vu0_vpu_stat =
@@ -1132,9 +1178,11 @@ bool PS2Runtime::syncCoreSubsystems()
                                      m_vu1.state().tBitEnabled = (fbrst & (1u << 11)) != 0u;
                                      const uint64_t vu1Start = m_vu1.state().cycles;
                                      const uint32_t vu1Pc = m_vu1.state().pc;
+                                     const long long profileStart = vu1ProfileNow();
                                      m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                   m_gs, &m_memory, top, itop, kVu1Slice);
+                                     vu1ProfileNote(vu1Pc, true, profileStart, m_vu1.state().cycles - vu1Start);
                                      finishVu1Program(m_vu1, m_memory, m_gs, top, itop, "MSCNT", vu1Pc, vu1Start);
                                      if (cpuContext)
                                          cpuContext->vu0_vpu_stat =

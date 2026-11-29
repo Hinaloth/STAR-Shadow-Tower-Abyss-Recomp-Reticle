@@ -43,6 +43,8 @@ namespace star
         std::atomic<bool> debugMenu{false};      // the F2 menu's Debug page (debug_menu): read at start-up, kept for the next
         std::atomic<bool> wideScreen{false};    // the game's own 16:9 screen mode, shown at 16:9 (game_fixes.cpp)
         std::atomic<int> fovPercent{100};       // the field of view in play, percent of the game's own (75 degrees)
+        std::atomic<bool> wideNow{false};       // told by frame_double.cpp: the job in hand is shown at 16:9 (wide_hud.cpp)
+        std::atomic<bool> playNow{false};       // ... and its frame was made in plain play (no menu of the game's, no event)
         // For finding faults, not kept in the settings file:
         std::atomic<bool> moveObjects{true};    // in-between pictures move objects, not only the camera
         std::atomic<int> pictureEvery{0};       // 0 = chosen by the program, n = a picture for every n-th screen refresh

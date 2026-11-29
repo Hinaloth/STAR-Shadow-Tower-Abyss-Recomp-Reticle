@@ -366,7 +366,14 @@ the camera and every object moved part of the way from the previous frame to thi
   a reported flicker.
 - Texture uploads are repeated in every extra pass: the game loads different textures to the same place within one
   frame.
-- The rate adapts: when a picture per refresh does not fit, every second or third refresh gets one.
+- The rate adapts: when a picture per refresh does not fit, every second or third refresh gets one. "Fit" allows
+  1.3 frame times of work, because a picture missing now and then shows less than half the rate; so the rate also
+  goes by what is really lost: when more than a fifth of the frames had a pass given up over a second, it steps
+  down (evenly spaced pictures instead of four and a gap), and comes back only when the work's time at the rate it
+  left has fallen by a sixth. Where the time goes: `PS2X_VU1_PROFILE=1` prints the host's time by VU1 program.
+  In map-heavy places two programs take over 90% of it: 0x1b90 (the map's batches, some 350 a frame) and 0x4b0
+  (models). One VU thread does every run; more pictures in such places would need the runs spread over threads
+  or these two programs written natively (`ps2_vu1_native.h`).
 - **The game's own run of a frame is the frame's first picture.** It is given a pass's patches before it runs, so a
   frame of five pictures costs five runs over the drawing stream, not six. This was first done for the mouse only;
   with a controller the sixth run did not fit in heavy scenes (5 to 7 ms a run) and the last picture of a frame was
@@ -462,16 +469,29 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer
   is told to show the picture at 16:9 (`aspect`, set from `frame_double.cpp` while jobs with a 3D scene come, 4:3
-  again a third of a second after the last: the title, movies and loading screens are made for 4:3). It costs
-  nothing: the picture has as many pixels as before. Only 16:9; other shapes would need the projection's own factor
-  changed (`FUN_001294a0`'s arguments). The HUD, menus and text are stretched, as on a PS2.
+  again a third of a second after the last: the title, movies and loading screens are made for 4:3). The picture
+  has as many pixels as before. Only 16:9; other shapes would need the projection's own factor changed
+  (`FUN_001294a0`'s arguments).
+- **The view keeps its height.** The game's mode cuts the height by 448 / 360, so with widescreen on the field of
+  view is widened until the height is the same again (75 degrees become 87.4, `scaleFov`): more at the sides,
+  nothing lost above and below. This costs what a 116% field of view costs.
+- **The 2D keeps its shape (`wide_hud.cpp`).** The HUD, menus and texts all come out of one VU1 program (0x3c30, its
+  XGKICK at 0x3c50) as triangle strips with z = 0x10; the full-screen passes come out of the same program as single
+  large triangles with z = 0. A filter on PATH1 (`ps2x::vu1hooks::setPath1Filter`) brings every x of the 2D layer
+  to three quarters of its distance from the screen's middle, so menus and texts keep their layout in the middle
+  4:3 of the screen. In plain play the two HUD batches (bars and souls top left, the figure bottom right) are
+  brought towards their own screen edge instead, so they stay in their corners. Plain play is told by a record in
+  the job's note (`kFrameStateMark`: the game's menu flag 0x201eb8, an event 0x201ea0): the menu has pieces of its
+  own in the same corners. Left alone: pieces wholly off the screen (drawn into GS memory as textures) and a single
+  piece as wide as the screen. `STAR_WIDE_HUD=0`: the 2D as the game sends it (stretched, as on a PS2).
 - **Field of view** multiplies the game's value: before the camera's set-up, and again right after the player's
-  camera has written its own (`cameraUpdateHook`, which checks that the function ran to its end). 116% in widescreen
-  gives the height of the 4:3 view back. It applies to every camera of that kind, events included.
-- Cost, measured in the cave (a heavy scene), 144 pictures a second: widescreen none; 116% +4% of a run's CPU time,
+  camera has written its own (`cameraUpdateHook`, which checks that the function ran to its end). It applies to
+  every camera of that kind, events included.
+- Cost, measured in the cave (a heavy scene), 144 pictures a second: 116% (= widescreen) +4% of a run's CPU time,
   130% +15%, 150% +22%, the same at every resolution; the graphics card 1.2 ms a picture at 3x and 2.5 ms at 6x,
   up to 17% more at 130-150% and 6x.
-- `STAR_FOV_LOG=1` prints the mode, the angle written and the game's side planes once a second.
+- `STAR_FOV_LOG=1` prints the mode, the angle written and the game's side planes once a second;
+  `STAR_PATH1_LOG=<seconds>` what every XGKICK place sends (primitive, vertices, box) from that time on.
 
 ### The launcher's update (`update.cpp`, `update_win32.cpp`)
 

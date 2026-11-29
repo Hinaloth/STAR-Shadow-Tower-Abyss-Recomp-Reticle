@@ -125,6 +125,7 @@ namespace ps2x::asyncvif
         FrameDoublePrepare s_frameDouble; // set before the game starts (setFrameDoubler), read by the worker
         std::atomic<uint64_t> s_extraVuCycles{0u};  // VU1 cycles of the extra passes: not charged to the game (vu1Busy)
         std::atomic<double> s_ownMs{0.0}, s_passMs{0.0}; // frameDoubleTimes
+        std::atomic<uint64_t> s_passFrames{0}, s_passFramesCut{0}; // frameDoubleLoss
         std::atomic<bool> s_cancelPasses{false};          // the game waits for the worker (sync): no more extra passes
 
         bool enabled()
@@ -513,6 +514,9 @@ namespace ps2x::asyncvif
                         publishGif(worker.gif);
                     }
                     marker(4u, 0u);
+                    s_passFrames.fetch_add(1u, std::memory_order_relaxed);
+                    if (passesRun < plan.passes.size())
+                        s_passFramesCut.fetch_add(1u, std::memory_order_relaxed);
                     std::snprintf(info, sizeof(info), "; %zu run%s", passesRun, gaveUp);
                     s_passInfo += info;
                     if (passLog)
@@ -612,6 +616,14 @@ namespace ps2x::asyncvif
         std::string out;
         out.swap(s_passInfo);
         return out;
+    }
+
+    // STAR 2026-11-29: how many frames with extra passes there were and in how many of them passes were given up
+    // (the game's next frame came first): the host steps its rate of pictures down by what is really lost.
+    void frameDoubleLoss(uint64_t &frames, uint64_t &cut)
+    {
+        frames = s_passFrames.load(std::memory_order_relaxed);
+        cut = s_passFramesCut.load(std::memory_order_relaxed);
     }
 
     void frameDoubleTimes(double &ownMs, double &passMs)

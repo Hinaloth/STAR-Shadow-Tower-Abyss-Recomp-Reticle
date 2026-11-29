@@ -38,9 +38,8 @@ namespace star::options
             // (2026-11-29, a trial after players asked: the game's own 16:9 mode, shown at 16:9. Off everywhere until the
             // user has seen it.)
             t.push_back({"widescreen", Page::Graphics, "Picture", "Widescreen (16:9)",
-                         "The game's own widescreen mode. The view is as wide as before, with less above and below "
-                         "(Field of view 116% under Experimental gives the old height back). The HUD, menus and text are "
-                         "stretched sideways, as they were on a PS2 set to 16:9.",
+                         "Fills a 16:9 screen: the view keeps its height and shows more at the sides. The HUD stays in its "
+                         "corners; menus and text keep their shape in the middle of the screen.",
                          kOnOff, true, "off", {"off", "off", "off"}});
             t.push_back({"fxaa", Page::Graphics, "Picture", "FXAA", "Smooths the jagged edges that are left. Softens the picture slightly.", kOnOff,
                          true, "on", {"off", "on", "on"}});

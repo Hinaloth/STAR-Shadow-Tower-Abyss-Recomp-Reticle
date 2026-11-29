@@ -9,6 +9,11 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "star/window_watch.h"
 
+namespace ps2x::asyncvif
+{
+    void frameDoubleLoss(uint64_t &frames, uint64_t &cut); // ps2_async_vif.cpp (not in its header, which much else includes)
+}
+
 #include <deque>
 #include <mutex>
 #include <iterator>
@@ -638,6 +643,11 @@ namespace star
             bool marginFixed = false;       // STAR_SMOOTH_MARGIN_MS given
             int stride = 0;                 // every stride-th refresh gets a picture (0: not chosen yet)
             int strideCalm = 0;
+            // (the automatic rate by what is lost: see prepare)
+            uint64_t lossFrames = 0, lossCut = 0; // the worker's counts at the last look
+            int lossSeen = 0;                     // frames since
+            double heavyMs = 0.0;                 // the work's time, at the rate given up for losing pictures
+            int heavyStride = 0;                  // that rate (0: none)
             int strideTight = 0;            // frames in a row that wanted fewer pictures
             bool screenKnown = false;       // Windows gave the screen's refresh timing
             int holdTold = -1;              // the hold last given to the renderer (fd_hold)
@@ -822,6 +832,17 @@ namespace star
                     told = want;
                     GSPcsx2Backend::SetOption("aspect", want ? "1.7778" : "0");
                 }
+                live().wideNow.store(want == 1, std::memory_order_relaxed); // (this thread runs the job: wide_hud.cpp)
+                bool play = true; // (the job's note says when not: game_fixes.cpp, kFrameStateMark)
+                const std::vector<uint8_t> &state = ps2x::asyncvif::currentJobNote();
+                for (size_t n = 0; n + 64u <= state.size(); n += 64u)
+                {
+                    uint32_t words[3];
+                    std::memcpy(words, state.data() + n, 12);
+                    if (words[0] == kFrameStateMark && words[2] == kFrameStateMark)
+                        play = false;
+                }
+                live().playNow.store(play, std::memory_order_relaxed);
             }
             if (scene.view.empty() || scene.projected.empty())
                 return; // no 3D scene in this job (menus, movies, loading): the GS presents as it always did
@@ -973,6 +994,54 @@ namespace star
                 }
                 else
                     s.strideTight = 0;
+            }
+            {
+                // STAR 2026-11-29: the automatic rate also goes by what is really lost. The work may take up to 1.3
+                // frame times (workShare) because a picture missing now and then shows less than half the rate; but
+                // in a heavy place (the user's save in front of the cave with several creatures: 8 ms a run, 40 ms of
+                // work in a frame of 33) the frame's last pass was given up in three frames of four: four pictures 7 ms
+                // apart, then a gap of 14 and a double step, thirty times a second (the user: creatures "move at a
+                // lower frame rate than the rest of the game"). Every second: more than a fifth of the frames cut ->
+                // every refresh fewer gets a picture, evenly. Back only when the work's time at the rate given up has
+                // fallen by a sixth (and the usual two seconds of room): without that it would go back and forth.
+                double ownMs = 0.0, passMs = 0.0;
+                ps2x::asyncvif::frameDoubleTimes(ownMs, passMs);
+                if (passMs <= 0.0)
+                    passMs = ownMs;
+                const double perFrame = s.framePeriod / static_cast<double>(period);
+                const auto workAt = [&](int stride) { return ownMs + std::max(0.0, std::ceil(perFrame / stride - 0.05) - 1.0) * passMs; };
+                if (++s.lossSeen >= 30)
+                {
+                    uint64_t frames = 0, cut = 0;
+                    ps2x::asyncvif::frameDoubleLoss(frames, cut);
+                    const uint64_t n = frames - s.lossFrames, lost = cut - s.lossCut;
+                    s.lossFrames = frames;
+                    s.lossCut = cut;
+                    s.lossSeen = 0;
+                    if (n >= 20u && lost * 5u > n && s.stride >= 1 && s.stride < 8)
+                    {
+                        s.heavyMs = workAt(s.stride);
+                        s.heavyStride = s.stride;
+                        ++s.stride;
+                        s.strideCalm = 0;
+                    }
+                }
+                if (s.heavyStride > 0)
+                {
+                    if (s.stride < s.heavyStride + 1)
+                    {
+                        // the usual choice wants the rate that lost pictures (or a faster one): only with real room
+                        if (workAt(s.heavyStride) > s.heavyMs * 5.0 / 6.0)
+                        {
+                            s.stride = s.heavyStride + 1;
+                            s.strideCalm = 0;
+                        }
+                        else
+                            s.heavyStride = 0; // lighter now: as usual again
+                    }
+                    else if (workAt(s.heavyStride) <= s.heavyMs * 0.6)
+                        s.heavyStride = 0;
+                }
             }
             if (const int forced = live().pictureEvery.load(std::memory_order_relaxed); forced > 0)
                 s.stride = std::min(forced, 8); // the menu's fault-finding choice: whatever the time says

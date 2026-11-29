@@ -1,3 +1,4 @@
+#include "star/wide_hud.h"
 #include "star/game_fixes.h"
 #include "star/bindings.h"
 
@@ -2438,7 +2439,13 @@ namespace star
             if (now != g_fovWritten || g_fovBase <= 0.0f)
                 g_fovBase = now;
             const int percent = std::clamp(live().fovPercent.load(std::memory_order_relaxed), 50, 200);
-            g_fovWritten = g_fovBase > 1.0f ? std::clamp(g_fovBase * static_cast<float>(percent) / 100.0f, 10.0f, 150.0f) : g_fovBase;
+            float wanted = g_fovBase * static_cast<float>(percent) / 100.0f;
+            // In widescreen the view keeps its height and gains at the sides (the user's choice, 2026-11-29): the game's
+            // 16:9 mode cuts the height by 448 / 360, so the angle is widened until the height is the same again
+            // (75 degrees become 87.4).
+            if (live().wideScreen.load(std::memory_order_relaxed) && g_fovBase > 1.0f && wanted < 170.0f)
+                wanted = 2.0f * std::atan(std::tan(wanted * 3.14159265f / 360.0f) * (448.0f / 360.0f)) * 180.0f / 3.14159265f;
+            g_fovWritten = g_fovBase > 1.0f ? std::clamp(wanted, 10.0f, 150.0f) : g_fovBase;
             if (g_fovWritten != now)
                 setGuestFloat(rdram, kFovDegrees, g_fovWritten);
             if (static const bool log = [] { const char *e = std::getenv("STAR_FOV_LOG"); return e && *e == '1'; }(); log)
@@ -2472,8 +2479,87 @@ namespace star
         }
     }
 
+    // STAR_QUAD_LOG=1 (a diagnostic, 2026-11-29): the game's 2D quads by who asks for them. FUN_00155bd0(a0 = a quad of
+    // 0x50 bytes: two corners at +0 / +4 and +0x10 / +0x14 in GS units, 16 to a pixel, the screen's middle at 2048) and
+    // FUN_00155ac0(x, y, w, h, colour) are logged the first time each caller is seen, and again when its place changes
+    // by more than a few pixels (up to 6 times a caller).
+    namespace
+    {
+        constexpr uint32_t kQuad = 0x155BD0u, kRect = 0x155AC0u;
+        PS2Runtime::RecompiledFunction g_quad = nullptr, g_rect = nullptr;
+        struct QuadSeen
+        {
+            uint32_t from;
+            int x0, x1, times;
+        };
+        std::vector<QuadSeen> g_quadSeen;
+
+        void quadNote(const char *what, uint32_t from, int x0, int y0, int x1, int y1, uint32_t extra)
+        {
+            for (QuadSeen &seen : g_quadSeen)
+                if (seen.from == from)
+                {
+                    if (seen.times >= 6 || (std::abs(seen.x0 - x0) < 8 && std::abs(seen.x1 - x1) < 8))
+                        return;
+                    seen.x0 = x0;
+                    seen.x1 = x1;
+                    ++seen.times;
+                    std::printf("[quad] %s from %08x: x %d..%d y %d..%d (%08x)%c", what, from, x0, x1, y0, y1, extra, 10);
+                    return;
+                }
+            g_quadSeen.push_back({from, x0, x1, 1});
+            std::printf("[quad] %s from %08x: x %d..%d y %d..%d (%08x)%c", what, from, x0, x1, y0, y1, extra, 10);
+        }
+
+        void quadLogHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t quad = getRegU32(ctx, 4) & 0x1FFFFFFFu;
+            if (quad < 0x01FFFF00u)
+            {
+                int32_t v[8];
+                std::memcpy(v, rdram + quad, 32);
+                quadNote("quad", getRegU32(ctx, 31), v[0] / 16 - 1728, v[1] / 16 - 1824, v[4] / 16 - 1728, v[5] / 16 - 1824, guestWord(rdram, quad + 0x4Cu));
+            }
+            g_quad(rdram, ctx, runtime); // nothing after the call
+        }
+
+        void rectLogHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const int x = static_cast<int32_t>(getRegU32(ctx, 4)), y = static_cast<int32_t>(getRegU32(ctx, 5));
+            quadNote("rect", getRegU32(ctx, 31), x, y, x + static_cast<int32_t>(getRegU32(ctx, 6)), y + static_cast<int32_t>(getRegU32(ctx, 7)), getRegU32(ctx, 8));
+            g_rect(rdram, ctx, runtime); // nothing after the call
+        }
+    }
+
     void installGameFixes(PS2Runtime &runtime)
     {
+        if (const char *log = std::getenv("STAR_QUAD_LOG"); log && *log == '1')
+        {
+            replace(runtime, kQuad, &quadLogHook, g_quad);
+            replace(runtime, kRect, &rectLogHook, g_rect);
+            static PS2Runtime::RecompiledFunction emit = nullptr; // FUN_00155db0: what the two above end in
+            replace(runtime, 0x155DB0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+                    {
+                        static std::vector<uint32_t> seen;
+                        const uint32_t from = getRegU32(ctx, 31);
+                        if (std::find(seen.begin(), seen.end(), from) == seen.end() && seen.size() < 200u)
+                        {
+                            seen.push_back(from);
+                            const uint32_t a0 = getRegU32(ctx, 4) & 0x1FFFFFFFu;
+                            std::printf("[quad] emit from %08x: a0 %08x a1 %08x a2 %08x a3 %08x", from, getRegU32(ctx, 4), getRegU32(ctx, 5), getRegU32(ctx, 6), getRegU32(ctx, 7));
+                            if (a0 < 0x01FFFF00u)
+                            {
+                                int32_t v[20];
+                                std::memcpy(v, rdram + a0, 80);
+                                std::printf("; words");
+                                for (int i = 0; i < 20; ++i)
+                                    std::printf(" %x", static_cast<uint32_t>(v[i]));
+                            }
+                            std::printf("%c", 10);
+                        }
+                        emit(rdram, ctx, rt);
+                    }, emit);
+        }
         {
             // (settings widescreen and fov: STAR_WIDESCREEN, STAR_FOV; settings_menu.cpp reads them into live())
             const bool mode = replace(runtime, kScreenMode, &screenModeHook, g_screenMode);
@@ -2519,6 +2605,7 @@ namespace star
                                                 static_cast<uint16_t>(kPadUp), static_cast<uint16_t>(kPadDown));
             applyMouseKeyboard();
             installShadowVolumes(); // star/shadow_volumes.cpp
+            installWideHud();       // star/wide_hud.cpp (after it: it keeps the shadow volumes' test filter)
             if (const char *v = std::getenv("STAR_SHADOW_TEST_LOG"); v && *v == '1')
             {
                 g_shadowTestLog = true;
@@ -2586,6 +2673,17 @@ namespace star
                         std::memcpy(note.data() + was, words, 64);
                     }
                     g_ownPoints.clear();
+                    // and what the game is in (live_look.h, kFrameStateMark): its own menu, an event
+                    if (const uint32_t state = (guestWord(ram, 0x201EB8u) != 0u ? 1u : 0u) | (guestWord(ram, 0x201EA0u) != 0u ? 2u : 0u); state != 0u)
+                    {
+                        uint32_t words[16];
+                        for (uint32_t &word : words)
+                            word = kFrameStateMark;
+                        words[1] = state;
+                        const size_t was = note.size();
+                        note.resize(was + 64u);
+                        std::memcpy(note.data() + was, words, 64);
+                    }
                     g_ownerInstances.clear(); // the next frame numbers its instances anew
                     g_ownEffectsListed = false; // the next frame lists the player's effects anew
                     ++g_ownFrame;
