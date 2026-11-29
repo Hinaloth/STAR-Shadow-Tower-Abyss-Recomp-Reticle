@@ -13,6 +13,11 @@
 #include <vector>
 
 // STAR 2026-11-29: the HUD in widescreen (wide_hud.h).
+namespace ps2x::vifmark
+{
+    bool hudBatch(); // ps2_vif1_interpreter.cpp: the VU1 run in hand draws one of the HUD's batches
+}
+
 namespace star
 {
     namespace
@@ -107,14 +112,17 @@ namespace star
         // The 2D program (VU1 0x3c30: the game's quads, FUN_00155db0 and the HUD's, menus' and texts' own builders) kicks
         // at 0x3c50. What it sends, seen with STAR_PATH1_LOG:
         //   - the full-screen passes: one large triangle, z 0 (glow, the filters, fades): left alone;
-        //   - the 2D layer: triangle strips of four vertices a quad, z 0x10. In play two batches, the bars and souls in
-        //     the top left corner (from 17, 16) and the figure in the bottom right one (to 619, 432); the pause menu
-        //     and every text are more of them, one packet a piece or a string; some lie wholly off the screen (drawn
-        //     into a part of GS memory used as a texture later): left alone.
+        //   - the 2D layer: triangle strips of four vertices a quad, z 0x10. In play the bars and the row of souls or
+        //     ammunition in the top left corner (from 17, 16; the row can run nearly the whole width, in several
+        //     batches) and the figure in the bottom right one (to 619, 432); the pause menu and every text are more
+        //     of them, one packet a piece or a string; some lie wholly off the screen (drawn into a part of GS memory
+        //     used as a texture later): left alone.
         // Shown at 16:9 a pixel is a third wider than it was made for. So every x of the 2D layer is brought to three
         // quarters of its distance from a fixed line: the screen's middle for everything (menus and texts keep their
-        // layout, in the middle 4:3 of the screen), the screen's own edge for the two HUD batches (they stay in their
-        // corners). A single piece as wide as the screen (a dimmer, a fade of the 2D layer) is left to cover it all.
+        // layout, in the middle 4:3 of the screen), the screen's own edge for the HUD's batches (they stay in their
+        // corners). Which batches are the HUD's is told by the game's side, where they are made (game_fixes.cpp,
+        // markHudBatch). A single piece as wide as the screen (a dimmer, a fade of the 2D layer) is left to cover it
+        // all.
         constexpr uint32_t kQuadKick = 0x3C50u;
         constexpr int kLeft = 1728 * 16, kTop = 1824 * 16, kWidth = 640 * 16, kHeight = 448 * 16;
 
@@ -139,16 +147,27 @@ namespace star
             const int px = 16;
             if (x1 <= kLeft || x0 >= kLeft + kWidth || y1 <= kTop || y0 >= kTop + kHeight)
                 return; // wholly off the screen
-            if (x1 - x0 >= 600 * px)
-                return; // as wide as the screen
+            if (x1 - x0 >= 600 * px && !ps2x::vifmark::hudBatch())
+                return; // as wide as the screen (not the HUD's row of souls or ammunition, which can be)
+            // The HUD's own batches go to their screen edge:
+            // the row along the top (bars, souls, a weapon's ammunition: it can run nearly the whole width, in
+            // several batches) and whatever begins in the left half to the left, the rest (the figure) to the right.
+            // Everything else to the middle.
             int pivot = kLeft + kWidth / 2;
-            // (the corners only in plain play: the game's menu has pieces of its own in the same places, and its HP
-            // line came out over its frame when it alone went to the edge)
-            const bool many = vertices.size() >= 8u && live().playNow.load(std::memory_order_relaxed);
-            if (many && x0 < kLeft + 40 * px && y0 < kTop + 40 * px && y1 < kTop + 110 * px && y1 - y0 >= 30 * px)
-                pivot = kLeft; // the bars and the souls
-            else if (many && x0 > kLeft + 500 * px && x1 > kLeft + 590 * px && y0 > kTop + 300 * px && y1 - y0 > 60 * px)
-                pivot = kLeft + kWidth; // the figure
+            if (ps2x::vifmark::hudBatch())
+                pivot = (y1 < kTop + 110 * px || x0 < kLeft + kWidth / 2) ? kLeft : kLeft + kWidth;
+            // STAR_HUD_LOG=1 (a diagnostic): the boxes of the HUD's batches, the first sixty that differ
+            if (static const bool log = [] { const char *e = std::getenv("STAR_HUD_LOG"); return e && *e >= '1'; }(); log && ps2x::vifmark::hudBatch())
+            {
+                static std::vector<std::pair<int, int>> seen;
+                const std::pair<int, int> one{x0 * 4096 + y0 / 16, x1 * 4096 + y1 / 16};
+                if (seen.size() < 60u && std::find(seen.begin(), seen.end(), one) == seen.end())
+                {
+                    seen.push_back(one);
+                    std::printf("[hud] a HUD batch of %zu vertices, x %.1f..%.1f y %.1f..%.1f: to the %s%c", vertices.size(), x0 / 16.0 - 1728.0,
+                                x1 / 16.0 - 1728.0, y0 / 16.0 - 1824.0, y1 / 16.0 - 1824.0, pivot == kLeft ? "left" : "right", 10);
+                }
+            }
             for (const Vertex &v : vertices)
             {
                 const int x = pivot + ((v.x - pivot) * 3) / 4;

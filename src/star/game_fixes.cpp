@@ -2479,6 +2479,176 @@ namespace star
         }
     }
 
+    // STAR 2026-11-29: the HUD's batches are told to the renderer's side (wide_hud.cpp), which keeps them in their
+    // corners at 16:9 while everything else of the 2D goes to the middle.
+    //   - The whole 2D layer is drawn by FUN_00189f40 (the frame's list FUN_0012a070 calls it at 0x12a4b4, the other
+    //     list FUN_0012b600 through the thunk at 0x188f70). The game has a screen state (the word at gp - 0x7e80: 18
+    //     play, 20 the pause menu, 21 its items, 22 its equipment, ...) and two tables of drawers by state, 0x1f2930
+    //     and 0x1f2880, which FUN_00189f40 calls at 0x18a008 and 0x18a068, with dimmers and texts of its own around
+    //     them. Play's drawer is FUN_0019a8b0: the bars and the row of souls or ammunition. That is the HUD, whatever
+    //     the menu flag 0x201eb8 says (it is set for one frame before the menu's state comes and for nine after it
+    //     has gone: the HUD jumped to the middle for that long when "plain play" was told by the flag).
+    //   - The figure and the weapon's picture come earlier in the list, from FUN_001b37f0 (FUN_001b3fd0 calls it).
+    //   - All of it is flushed into the frame's packets by two builders, FUN_0016ef70 and FUN_00181420, which the
+    //     menus and the texts use as well. While the HUD's functions run, a quad word with VIF MARK 0x7D01 goes in
+    //     front of each batch (as labelPiece does for a model's piece), and the VIF interpreter hands that on for the
+    //     one VU1 run that follows (ps2x::vifmark::hudBatch). Only with widescreen on: nothing else reads it.
+    // STAR_HUD_LOG=1 prints the screen state and its drawers when they change, and the boxes of the marked batches;
+    // 2 also every 60th frame's steps and batches in order (with STAR_HUD_WATCH=<hex>,...: those functions' entries).
+    namespace
+    {
+        constexpr uint32_t kBatchA = 0x16EF70u, kBatchB = 0x181420u, kHudMark = 0x7D01u, kHudMarkOff = 0x7D00u;
+        PS2Runtime::RecompiledFunction g_batchA = nullptr, g_batchB = nullptr;
+        // Which of the frame's 2D drawing steps is running, told by the ENTRIES of the functions that begin them (a
+        // function here may be left half-way and taken up again later, when the packet space runs out and the game
+        // waits: code after a call to the original is not a reliable end). The game thread.
+        struct Step
+        {
+            uint32_t function; // entered ...
+            uint32_t from;     // ... from this return address (0: from anywhere)
+            bool hud;          // what follows is the HUD's
+            PS2Runtime::RecompiledFunction original;
+        };
+        Step g_steps[] = {
+            {0x19A8B0u, 0u, true, nullptr},         // FUN_0019a8b0, the play state's drawer: the bars, the row of souls or ammunition
+            {0x189F40u, 0u, false, nullptr},        // FUN_00189f40, the whole 2D layer: its dimmers and texts come before the drawer
+            {0x1B37F0u, 0u, true, nullptr},         // FUN_001b37f0: the figure and the weapon's picture
+            {0x16B280u, 0x1B4080u, false, nullptr}, // what FUN_001b3fd0 calls after it
+            {0x1A6770u, 0x12A330u, false, nullptr}, // and what the frame's list calls after FUN_001b3fd0
+            {0x12A070u, 0u, false, nullptr},        // the frame's list begins
+            {0x12B600u, 0u, false, nullptr},        // (the other list: the title, loading)
+        };
+        bool g_inHud = false;
+        uint32_t g_lastStep = 0;
+        // STAR_HUD_LOG=2 (a diagnostic): every 60th frame's steps and batches in their order, with the entries of the
+        // functions in STAR_HUD_WATCH=<hex>,... (up to 12) among them.
+        int g_hudLog = -1;
+        uint32_t g_hudFrames = 0;
+        bool hudTrace()
+        {
+            if (g_hudLog < 0)
+            {
+                const char *e = std::getenv("STAR_HUD_LOG");
+                g_hudLog = e ? std::atoi(e) : 0;
+            }
+            return g_hudLog >= 2 && g_hudFrames % 60u == 0u;
+        }
+        struct Watch
+        {
+            uint32_t function = 0;
+            PS2Runtime::RecompiledFunction original = nullptr;
+        };
+        Watch g_watch[12];
+
+        template <size_t Index>
+        void watchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (hudTrace())
+                std::printf("[hud]     %08x entered from %08x%c", g_watch[Index].function, getRegU32(ctx, 31), 10);
+            g_watch[Index].original(rdram, ctx, runtime); // nothing after the call
+        }
+
+        template <size_t Index>
+        void stepHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            Step &step = g_steps[Index];
+            if (step.function == 0x12A070u)
+                ++g_hudFrames;
+            if (hudTrace())
+                std::printf("[hud] %u: step %08x from %08x%c", g_hudFrames, step.function, getRegU32(ctx, 31), 10);
+            if (step.function == 0x189F40u && g_hudLog >= 1)
+            {
+                static uint32_t was[6] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+                const uint32_t state = guestWord(rdram, getRegU32(ctx, 28) - 0x7E80u);
+                const uint32_t now[6] = {state, state < 64u ? guestWord(rdram, 0x1F2930u + state * 4u) : 0u,
+                                         state < 64u ? guestWord(rdram, 0x1F2880u + state * 4u) : 0u,
+                                         rdram[0x4A0B34u], rdram[0x4A0B2Au], guestWord(rdram, 0x201EB8u)};
+                if (std::memcmp(was, now, sizeof(now)) != 0)
+                {
+                    std::memcpy(was, now, sizeof(now));
+                    std::printf("[hud] frame %u: state %u, drawers %08x and %08x, bytes b34 %u b2a %u, menu flag %u (from %08x)%c", g_hudFrames, now[0],
+                                now[1], now[2], now[3], now[4], now[5], getRegU32(ctx, 31), 10);
+                }
+            }
+            if (step.from == 0u || getRegU32(ctx, 31) == step.from)
+            {
+                g_inHud = step.hud;
+                g_lastStep = step.function;
+            }
+            step.original(rdram, ctx, runtime); // nothing after the call
+        }
+
+        bool g_hudMarkOut = false; // the last mark written says "the HUD's"
+
+        void markHudBatch(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t from = getRegU32(ctx, 31);
+            const bool hud = g_inHud;
+            if (from == 0x18A078u)
+                g_inHud = false; // FUN_00189f40's own batch right after the state's drawer: the drawer's last
+            if (hudTrace())
+                std::printf("[hud]   batch from %08x (%s)%c", from, hud ? "HUD" : "not", 10);
+            if (!g_packetQuadword || !live().wideScreen.load(std::memory_order_relaxed))
+                return;
+            if (!hud && !g_hudMarkOut)
+                return; // nothing to say, nothing to take back
+            g_hudMarkOut = hud;
+            R5900Context scratch = *ctx;
+            SET_GPR_U32(&scratch, 4, 1u);
+            SET_GPR_U32(&scratch, 29, getRegU32(ctx, 29) - 0x100u);
+            SET_GPR_U32(&scratch, 31, 0u);
+            scratch.pc = kPacketQuadword;
+            g_packetQuadword(rdram, &scratch, runtime);
+            const uint32_t at = getRegU32(&scratch, 2) & 0x1FFFFFFFu;
+            if (!inRam(at) || (at & 15u) != 0u)
+                return;
+            // DMA CNT 0; VIF MARK, NOP. A batch that turns out empty sends no program run: the mark would wait for
+            // the next run, so the first batch that is not the HUD's takes it back (kHudMarkOff).
+            const uint32_t words[4] = {0x10000000u, 0u, 0x07000000u | (hud ? kHudMark : kHudMarkOff), 0u};
+            std::memcpy(rdram + at, words, sizeof(words));
+        }
+
+        void batchAHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            markHudBatch(rdram, ctx, runtime);
+            g_batchA(rdram, ctx, runtime); // nothing after the call
+        }
+
+        void batchBHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            markHudBatch(rdram, ctx, runtime);
+            g_batchB(rdram, ctx, runtime); // nothing after the call
+        }
+
+        bool installHudSteps(PS2Runtime &runtime)
+        {
+            static const PS2Runtime::RecompiledFunction hooks[] = {&stepHook<0>, &stepHook<1>, &stepHook<2>, &stepHook<3>,
+                                                                   &stepHook<4>, &stepHook<5>, &stepHook<6>};
+            static_assert(std::size(hooks) == std::size(g_steps));
+            bool all = replace(runtime, kBatchA, &batchAHook, g_batchA) && replace(runtime, kBatchB, &batchBHook, g_batchB);
+            for (size_t i = 0; i < std::size(g_steps); ++i)
+                all = replace(runtime, g_steps[i].function, hooks[i], g_steps[i].original) && all;
+            if (const char *e = std::getenv("STAR_HUD_WATCH"))
+            {
+                static const PS2Runtime::RecompiledFunction watch[] = {&watchHook<0>, &watchHook<1>, &watchHook<2>, &watchHook<3>, &watchHook<4>, &watchHook<5>,
+                                                                       &watchHook<6>, &watchHook<7>, &watchHook<8>, &watchHook<9>, &watchHook<10>, &watchHook<11>};
+                size_t n = 0;
+                for (const char *at = e; *at && n < std::size(g_watch);)
+                {
+                    char *end = nullptr;
+                    const uint32_t function = static_cast<uint32_t>(std::strtoul(at, &end, 16));
+                    if (end == at)
+                        break;
+                    g_watch[n].function = function;
+                    if (replace(runtime, function, watch[n], g_watch[n].original))
+                        ++n;
+                    at = (*end == ',') ? end + 1 : end;
+                }
+            }
+            return all;
+        }
+    }
+
     // STAR_QUAD_LOG=1 (a diagnostic, 2026-11-29): the game's 2D quads by who asks for them. FUN_00155bd0(a0 = a quad of
     // 0x50 bytes: two corners at +0 / +4 and +0x10 / +0x14 in GS units, 16 to a pixel, the screen's middle at 2048) and
     // FUN_00155ac0(x, y, w, h, colour) are logged the first time each caller is seen, and again when its place changes
@@ -2537,6 +2707,20 @@ namespace star
         {
             replace(runtime, kQuad, &quadLogHook, g_quad);
             replace(runtime, kRect, &rectLogHook, g_rect);
+            // and who asks the packet builder (FUN_00154a80) for 40 quad words and more at once: the HUD's and the menus'
+            // own builders (their strips are not made by the two above)
+            static PS2Runtime::RecompiledFunction space = nullptr;
+            replace(runtime, 0x154A80u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+                    {
+                        static std::vector<std::pair<uint32_t, uint32_t>> seen;
+                        const uint32_t from = getRegU32(ctx, 31), count = getRegU32(ctx, 4);
+                        if (count >= 8u && std::find(seen.begin(), seen.end(), std::make_pair(from, count)) == seen.end() && seen.size() < 300u)
+                        {
+                            seen.push_back({from, count});
+                            std::printf("[quad] space for %u quad words from %08x%c", count, from, 10);
+                        }
+                        space(rdram, ctx, rt);
+                    }, space);
             static PS2Runtime::RecompiledFunction emit = nullptr; // FUN_00155db0: what the two above end in
             replace(runtime, 0x155DB0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
                     {
@@ -2562,6 +2746,8 @@ namespace star
         }
         {
             // (settings widescreen and fov: STAR_WIDESCREEN, STAR_FOV; settings_menu.cpp reads them into live())
+            const bool hud = installHudSteps(runtime);
+            std::printf("[STAR option] the HUD's batches are marked for widescreen (switch: %s)%c", hud ? "installed" : "NOT installed", 10);
             const bool mode = replace(runtime, kScreenMode, &screenModeHook, g_screenMode);
             const bool camera = replace(runtime, kCameraSetup, &cameraSetupHook, g_cameraSetup) &&
                                 replace(runtime, kCameraUpdate, &cameraUpdateHook, g_cameraUpdate);
@@ -2673,17 +2859,6 @@ namespace star
                         std::memcpy(note.data() + was, words, 64);
                     }
                     g_ownPoints.clear();
-                    // and what the game is in (live_look.h, kFrameStateMark): its own menu, an event
-                    if (const uint32_t state = (guestWord(ram, 0x201EB8u) != 0u ? 1u : 0u) | (guestWord(ram, 0x201EA0u) != 0u ? 2u : 0u); state != 0u)
-                    {
-                        uint32_t words[16];
-                        for (uint32_t &word : words)
-                            word = kFrameStateMark;
-                        words[1] = state;
-                        const size_t was = note.size();
-                        note.resize(was + 64u);
-                        std::memcpy(note.data() + was, words, 64);
-                    }
                     g_ownerInstances.clear(); // the next frame numbers its instances anew
                     g_ownEffectsListed = false; // the next frame lists the player's effects anew
                     ++g_ownFrame;

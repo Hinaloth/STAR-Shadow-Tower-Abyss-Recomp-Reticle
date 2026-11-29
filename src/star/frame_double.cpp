@@ -833,16 +833,6 @@ namespace star
                     GSPcsx2Backend::SetOption("aspect", want ? "1.7778" : "0");
                 }
                 live().wideNow.store(want == 1, std::memory_order_relaxed); // (this thread runs the job: wide_hud.cpp)
-                bool play = true; // (the job's note says when not: game_fixes.cpp, kFrameStateMark)
-                const std::vector<uint8_t> &state = ps2x::asyncvif::currentJobNote();
-                for (size_t n = 0; n + 64u <= state.size(); n += 64u)
-                {
-                    uint32_t words[3];
-                    std::memcpy(words, state.data() + n, 12);
-                    if (words[0] == kFrameStateMark && words[2] == kFrameStateMark)
-                        play = false;
-                }
-                live().playNow.store(play, std::memory_order_relaxed);
             }
             if (scene.view.empty() || scene.projected.empty())
                 return; // no 3D scene in this job (menus, movies, loading): the GS presents as it always did

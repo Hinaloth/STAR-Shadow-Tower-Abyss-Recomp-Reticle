@@ -41,10 +41,6 @@ namespace star
     // In a job's note (the player's own pieces' matrices, 64 bytes each): a record whose words 3 to 15 are this is not a
     // matrix but the place in the world (three floats) of a sprite of one of the player's effects.
     constexpr uint32_t kOwnPointMark = 0x53504F57u;
-    // A record of the job's note (64 bytes like the others) that says what the game was in when the frame was made:
-    // word 0 this mark, word 1 bit 0 the game's own menu (0x201eb8), bit 1 an event (0x201ea0), the rest the mark
-    // again. Only there when one of the two is so. (STAR 2026-11-29, for wide_hud.cpp.)
-    constexpr uint32_t kFrameStateMark = 0x53544653u;
     // The VIF worker: the frame a job's tag (ps2x::asyncvif::currentJobTag) names. False: none (any more).
     bool takeLookFrame(uint64_t seq, LookFrame &frame);
     // The mouse's whole movement at a time of the steady clock (nanoseconds), and when it last moved. The real mouse,

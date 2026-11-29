@@ -479,11 +479,22 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
   XGKICK at 0x3c50) as triangle strips with z = 0x10; the full-screen passes come out of the same program as single
   large triangles with z = 0. A filter on PATH1 (`ps2x::vu1hooks::setPath1Filter`) brings every x of the 2D layer
   to three quarters of its distance from the screen's middle, so menus and texts keep their layout in the middle
-  4:3 of the screen. In plain play the two HUD batches (bars and souls top left, the figure bottom right) are
-  brought towards their own screen edge instead, so they stay in their corners. Plain play is told by a record in
-  the job's note (`kFrameStateMark`: the game's menu flag 0x201eb8, an event 0x201ea0): the menu has pieces of its
-  own in the same corners. Left alone: pieces wholly off the screen (drawn into GS memory as textures) and a single
-  piece as wide as the screen. `STAR_WIDE_HUD=0`: the 2D as the game sends it (stretched, as on a PS2).
+  4:3 of the screen. The HUD's batches are brought towards their own screen edge instead (the row along the top
+  and what begins in the left half to the left, the rest to the right), so the HUD stays in its corners. Left
+  alone: pieces wholly off the screen (drawn into GS memory as textures) and a single piece as wide as the screen.
+  `STAR_WIDE_HUD=0`: the 2D as the game sends it (stretched, as on a PS2).
+- **Which batches are the HUD's is told where they are made (`game_fixes.cpp`, `markHudBatch`).** The game draws
+  its whole 2D layer in `FUN_00189f40`, which calls a drawer by screen state (the word at gp - 0x7e80: 18 play, 20
+  the pause menu, 21 items, 22 equipment; tables at 0x1f2930 and 0x1f2880). Play's drawer `FUN_0019a8b0` draws the
+  bars and the row of souls or ammunition; the figure comes from `FUN_001b37f0`. While these run, a VIF MARK
+  (0x7D01) goes into the frame's packets in front of each batch the two batch builders (`FUN_0016ef70`,
+  `FUN_00181420`) flush, and the VIF interpreter hands it on for the one VU1 run that follows
+  (`ps2x::vifmark::hudBatch`). "Running" is told by function ENTRIES only (the drawer's, and those of what the
+  game calls next): a guest function can be left half-way and taken up again, so code after a call is no reliable
+  end. A rule by position alone failed twice: the pause menu has pieces in the same corners, and the game's menu
+  flag (0x201eb8) is set for some frames while the HUD is still or again on the screen (it jumped to the middle
+  for a third of a second). `STAR_HUD_LOG=1` prints the state, its drawers and the marked batches' boxes; `2` also
+  every 60th frame's drawing steps in order (`STAR_HUD_WATCH=<hex>,...` adds functions' entries to that).
 - **Field of view** multiplies the game's value: before the camera's set-up, and again right after the player's
   camera has written its own (`cameraUpdateHook`, which checks that the function ran to its end). It applies to
   every camera of that kind, events included.
