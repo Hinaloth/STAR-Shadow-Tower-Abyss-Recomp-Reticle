@@ -16,6 +16,9 @@ namespace star::options
         constexpr const char *kFastCamera =
             "Going above 100% may introduce unwanted or unexpected behaviors, because the game's camera was never meant to "
             "move fast. It also removes much of the challenge of the original game: going above 100% is not recommended.";
+        constexpr const char *kWideView =
+            "A wider view shows more, but everything looks smaller and farther away than it is: reach and distance in melee "
+            "are harder to judge. The game was balanced for 100%.";
 
         // The wording (2026-11-26, the user's "streamlining the wording"): a short label, one or two plain sentences under
         // it. Presets: Original, Remastered, STAR. The fallbacks (an option without a line in the file) are the STAR
@@ -32,6 +35,13 @@ namespace star::options
                           {"5", "5x  3200x2240"},
                           {"6", "6x  3840x2688"}},
                          false, "3", {"1", "3", "3"}});
+            // (2026-11-29, a trial after players asked: the game's own 16:9 mode, shown at 16:9. Off everywhere until the
+            // user has seen it.)
+            t.push_back({"widescreen", Page::Graphics, "Picture", "Widescreen (16:9)",
+                         "The game's own widescreen mode. The view is as wide as before, with less above and below "
+                         "(Field of view 116% under Experimental gives the old height back). The HUD, menus and text are "
+                         "stretched sideways, as they were on a PS2 set to 16:9.",
+                         kOnOff, true, "off", {"off", "off", "off"}});
             t.push_back({"fxaa", Page::Graphics, "Picture", "FXAA", "Smooths the jagged edges that are left. Softens the picture slightly.", kOnOff,
                          true, "on", {"off", "on", "on"}});
             // (2026-11-26, the user's: "most people will be looking for a checkbox that says 60fps": Smooth motion became
@@ -120,6 +130,8 @@ namespace star::options
                          "How much the game's slow-downs of turning (ailments, a heavy load, some ground) apply to the mouse.",
                          {{"off", "Off"}, {"soft", "Softened (half speed becomes 71%)"}, {"full", "Full (as with a controller)"}}, false, "full",
                          {nullptr, nullptr, nullptr}});
+            t.push_back({"fov", Page::Experimental, "View", "Field of view", "How much of the world the view takes in.",
+                         {}, false, "100", {nullptr, nullptr, nullptr}, false, {70, 150, "%d%%", 100, kWideView, "%d%% (PS2 Default)"}});
             t.push_back({"debug_menu", Page::Experimental, "Testing", "Debug page in the F2 menu",
                          "Change settings, item spawner, creature spawner, location teleport, create teleport points.\n"
                          "Also turns on two developer keys: F8 saves a memory dump (about 32 MB a press) and F10 saves one "

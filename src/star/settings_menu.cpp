@@ -56,6 +56,7 @@ namespace star
             LiveSettings &s = live();
             std::vector<std::pair<std::string, std::string>> values = {
                 {"resolution", std::to_string(s.resolution.load())},
+                {"widescreen", s.wideScreen.load() ? "on" : "off"},
                 {"fxaa", s.fxaa.load() ? "on" : "off"},
                 {"smooth_60fps", s.smooth60.load() ? "on" : "off"},
                 {"smooth_pictures", s.pictureEvery.load() > 0 ? std::to_string(s.pictureEvery.load()) : std::string("auto")},
@@ -79,6 +80,7 @@ namespace star
                 {"melee_swings", s.meleeMode.load() == 2 ? "buttons" : s.meleeMode.load() == 1 ? "flick" : "direction"},
                 {"mouse_slowdown", s.mouseSlowdown.load() == 2 ? "full" : s.mouseSlowdown.load() == 1 ? "soft" : "off"},
                 {"mouse_live_view", s.liveLook.load() ? "on" : "off"},
+                {"fov", std::to_string(s.fovPercent.load())},
                 {"debug_menu", s.debugMenu.load() ? "on" : "off"},
             };
             const bindings::Binds binds = bindings::live();
@@ -201,6 +203,12 @@ namespace star
             {
                 s.resolution.store(resolution + 1);
                 GSPcsx2Backend::SetScale(static_cast<float>(resolution + 1));
+                changed = true;
+            }
+            bool wide = s.wideScreen.load();
+            if (page.toggle("widescreen", wide))
+            {
+                s.wideScreen.store(wide); // (game_fixes.cpp: the game's screen mode; frame_double.cpp: the picture's shape)
                 changed = true;
             }
             bool fxaa = s.fxaa.load();
@@ -607,6 +615,14 @@ namespace star
                 changed = true;
             }
 
+            {
+                bool letGo = false;
+                int fov = s.fovPercent.load();
+                if (page.slider("fov", fov, letGo))
+                    s.fovPercent.store(fov); // (game_fixes.cpp, the camera's set-up: from the next frame)
+                changed = changed || letGo;
+            }
+
             // read at start-up (debug_menu.cpp adds its page then): written for the next start
             bool debug = s.debugMenu.load();
             if (page.toggle("debug_menu", debug))
@@ -660,6 +676,9 @@ namespace star
             s.resolution.store(value >= 1 && value <= 8 ? value : 1);
         }
         s.fxaa.store(envOn("PS2X_PCSX2_FXAA", false));
+        s.wideScreen.store(envOn("STAR_WIDESCREEN", false));
+        if (const char *fov = std::getenv("STAR_FOV"); fov && *fov)
+            s.fovPercent.store(std::clamp(std::atoi(fov), 50, 200));
         s.smooth60.store(envOn("STAR_60FPS", true));
         s.flickerFilter.store(envOn("STAR_FLICKER_FILTER", false));
         s.glow.store(envOn("STAR_GLOW", true));

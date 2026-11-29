@@ -2398,8 +2398,90 @@ namespace star
         bindings::setLive(bindings::live(), mode == 2 ? "buttons" : mode == 1 ? "flick" : "direction", true);
     }
 
+    // STAR 2026-11-29: the game's own wide screen mode, and a wider or narrower view.
+    //
+    // The game has three screen modes: the byte at 0x222a10, taken every frame from its options (FUN_001a94a0: options
+    // + 2). FUN_001296c0 sets the camera up from it once a frame: 0 = 4:3; 1 = 16:9, drawn into the same 640x448
+    // picture to be stretched sideways by the TV (the projection's height is multiplied by 448 / 360 = 1.2444 and the
+    // side planes stay: the same width of view as 4:3, less above and below); 2 changes only the shadow buffer's
+    // projection (not looked into). The field of view is a float in degrees at 0x222a40 (75), read there and by the
+    // shadow volumes; the event camera (0x222a11 = 1, FUN_001c8f90) writes its own.
+    namespace
+    {
+        constexpr uint32_t kScreenMode = 0x1A94A0u;  // FUN_001a94a0(): the screen option, a byte
+        constexpr uint32_t kCameraSetup = 0x1296C0u; // FUN_001296c0(): the frame's projections and view matrices
+        constexpr uint32_t kFovDegrees = 0x222A40u, kCameraKind = 0x222A11u;
+        PS2Runtime::RecompiledFunction g_screenMode = nullptr, g_cameraSetup = nullptr;
+
+        void screenModeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (!live().wideScreen.load(std::memory_order_relaxed))
+            {
+                g_screenMode(rdram, ctx, runtime); // nothing after the call
+                return;
+            }
+            SET_GPR_U32(ctx, 2, 1u);
+            ctx->pc = getRegU32(ctx, 31);
+        }
+
+        // The field of view times the setting. The game's own value is told from ours by what the memory holds:
+        // something else than what was last written here is the game's. Two places: before the frame's camera set-up
+        // (a camera that nobody rewrites), and right after the player's camera has written its own (FUN_001c8f90,
+        // called inside the set-up when 0x222a11 is 1), so that the shadow volumes' test reads the same value.
+        constexpr uint32_t kCameraUpdate = 0x1C8F90u; // FUN_001c8f90(a0 = the view matrix to fill): writes 0x222a40
+        PS2Runtime::RecompiledFunction g_cameraUpdate = nullptr;
+        float g_fovBase = 0.0f, g_fovWritten = 0.0f; // the game thread
+
+        void scaleFov(uint8_t *rdram)
+        {
+            const float now = guestFloat(rdram, kFovDegrees);
+            if (now != g_fovWritten || g_fovBase <= 0.0f)
+                g_fovBase = now;
+            const int percent = std::clamp(live().fovPercent.load(std::memory_order_relaxed), 50, 200);
+            g_fovWritten = g_fovBase > 1.0f ? std::clamp(g_fovBase * static_cast<float>(percent) / 100.0f, 10.0f, 150.0f) : g_fovBase;
+            if (g_fovWritten != now)
+                setGuestFloat(rdram, kFovDegrees, g_fovWritten);
+            if (static const bool log = [] { const char *e = std::getenv("STAR_FOV_LOG"); return e && *e == '1'; }(); log)
+            {
+                static uint32_t calls = 0;
+                if (calls++ % 60u == 0u)
+                {
+                    float planes[8]; // guard y, guard x, view y, view x: (cos, sin) of each half angle (the frame before's)
+                    std::memcpy(planes, rdram + 0x201F58u, 32);
+                    std::printf("[fov] camera kind %u, screen mode %u, the game's %.2f, written %.2f; half angles: view %.1f across %.1f up, guard %.1f across %.1f up%c",
+                                rdram[kCameraKind], rdram[0x222A10u], g_fovBase, g_fovWritten, std::atan2(planes[7], planes[6]) * 57.29578f,
+                                std::atan2(planes[5], planes[4]) * 57.29578f, std::atan2(planes[3], planes[2]) * 57.29578f,
+                                std::atan2(planes[1], planes[0]) * 57.29578f, 10);
+                    std::fflush(stdout);
+                }
+            }
+        }
+
+        void cameraSetupHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            scaleFov(rdram);
+            g_cameraSetup(rdram, ctx, runtime); // nothing after the call
+        }
+
+        void cameraUpdateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t back = getRegU32(ctx, 31);
+            g_cameraUpdate(rdram, ctx, runtime);
+            if (ctx->pc == back) // (it ran to its end)
+                scaleFov(rdram);
+        }
+    }
+
     void installGameFixes(PS2Runtime &runtime)
     {
+        {
+            // (settings widescreen and fov: STAR_WIDESCREEN, STAR_FOV; settings_menu.cpp reads them into live())
+            const bool mode = replace(runtime, kScreenMode, &screenModeHook, g_screenMode);
+            const bool camera = replace(runtime, kCameraSetup, &cameraSetupHook, g_cameraSetup) &&
+                                replace(runtime, kCameraUpdate, &cameraUpdateHook, g_cameraUpdate);
+            std::printf("[STAR option] wide screen %s, field of view %d%% (switches: %s, %s)%c", live().wideScreen.load() ? "on" : "off",
+                        live().fovPercent.load(), mode ? "installed" : "NOT installed", camera ? "installed" : "NOT installed", 10);
+        }
         const bool sound = replace(runtime, kServerThread, &serverThreadHook, g_serverThread) &&
                            replace(runtime, kSoundCommand, &soundCommandHook, g_soundCommand);
         std::printf("[STAR fix] sound RPC server thread: %s\n", sound ? "installed" : "NOT installed");

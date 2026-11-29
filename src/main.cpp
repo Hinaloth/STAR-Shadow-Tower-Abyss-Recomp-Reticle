@@ -192,6 +192,16 @@ namespace
                     setting = std::to_string(every);
                 }
             }
+            else if (name == "fov")
+            {
+                // percent of the game's own field of view
+                const int percent = std::atoi(value.c_str());
+                if (percent >= 50 && percent <= 200)
+                {
+                    variable = "STAR_FOV";
+                    setting = std::to_string(percent);
+                }
+            }
             else if (name == "aim_turn_speed" || name == "aim_look_speed")
             {
                 // percent of the game's own top speed
@@ -277,6 +287,8 @@ namespace
                     variable = "STAR_FLICKER_FILTER";
                 else if (name == "glow")
                     variable = "STAR_GLOW";
+                else if (name == "widescreen")
+                    variable = "STAR_WIDESCREEN";
                 else if (name == "sharp_shadows")
                     variable = "STAR_SHARP_SHADOWS";
                 else if (name == "near_shadows")

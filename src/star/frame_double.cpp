@@ -806,6 +806,23 @@ namespace star
                 else
                     ++s.unparsed;
             }
+            {
+                // STAR 2026-11-29: widescreen. The game draws its 16:9 mode into the same 640x448 picture (game_fixes.cpp,
+                // screenModeHook), so the renderer is told to show the picture at 16:9: while 3D scenes come, and at 4:3
+                // again a third of a second after the last (the title, movies and loading screens are made for 4:3).
+                static int told = -1;
+                static long long lastScene = 0;
+                const long long now = nowNs();
+                const bool has = !scene.view.empty() && !scene.projected.empty();
+                if (has)
+                    lastScene = now;
+                const int want = live().wideScreen.load(std::memory_order_relaxed) && lastScene != 0 && now - lastScene < 333000000ll ? 1 : 0;
+                if (want != told)
+                {
+                    told = want;
+                    GSPcsx2Backend::SetOption("aspect", want ? "1.7778" : "0");
+                }
+            }
             if (scene.view.empty() || scene.projected.empty())
                 return; // no 3D scene in this job (menus, movies, loading): the GS presents as it always did
             const Mat4 current = load(items[scene.view[0].item].data.data() + scene.view[0].offset);

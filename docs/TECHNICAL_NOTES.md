@@ -197,6 +197,22 @@ edge but inside the GS guard band (0 and 1 go to a fast VU1 program that does **
 This matters for anything that draws a frame from another camera than the game's: things at the edge are missing,
 and unclipped triangles that leave the GS's coordinate space wrap round into huge sheets across the screen.
 
+### The camera's set-up, screen modes and field of view
+
+`FUN_001296c0` builds the frame's projections and view matrices once a frame, from two things:
+
+- **The screen mode**, a byte at 0x222a10 that the logic copies every frame from the game's options (`FUN_001a94a0`:
+  options + 2). 0 is 4:3. **1 is a 16:9 mode of the game's own**: the picture is still 640x448, meant to be
+  stretched sideways by the TV; the projection's height is multiplied by 448 / 360 and the side planes stay, so the
+  view is as wide as at 4:3 with less above and below (half angles 37.4 x 23.3 degrees against 37.4 x 28.2). 2 changes
+  only the shadow buffer's projection (not looked into). The 2D (HUD, menus, text) is drawn the same in every mode,
+  so in mode 1 it comes out a third wider.
+- **The field of view**, a float in degrees at 0x222a40 (75). The player's camera (`FUN_001c8f90`, called inside the
+  set-up while 0x222a11 is 1) writes it every frame; the shadow volumes' test reads it too.
+
+The side planes of the "in view" test and the guard band (0x201f58 to 0x201f77) are worked out from both, so
+anything that changes the mode or the angle through these two places is followed by the game's own culling.
+
 ### Input
 
 - `FUN_001d7350` runs the pads (0x1c0 bytes a pad at 0x4b6900; libpad's data for pad 0 at 0x4b6a00).
@@ -441,6 +457,21 @@ features, so a list only helps cards with the same features. `PS2X_GS_WARMUP=0` 
 each preset sets. Add a setting there and both the launcher and the F2 menu can show it. The default of every
 setting is the STAR preset's value, so a fresh install starts on that preset. The program applies the table's
 default to any setting missing from the file (`loadSettings` in `main.cpp`).
+
+### Widescreen and field of view (`widescreen`, `fov`; a trial since 2026-11-29)
+
+- **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer
+  is told to show the picture at 16:9 (`aspect`, set from `frame_double.cpp` while jobs with a 3D scene come, 4:3
+  again a third of a second after the last: the title, movies and loading screens are made for 4:3). It costs
+  nothing: the picture has as many pixels as before. Only 16:9; other shapes would need the projection's own factor
+  changed (`FUN_001294a0`'s arguments). The HUD, menus and text are stretched, as on a PS2.
+- **Field of view** multiplies the game's value: before the camera's set-up, and again right after the player's
+  camera has written its own (`cameraUpdateHook`, which checks that the function ran to its end). 116% in widescreen
+  gives the height of the 4:3 view back. It applies to every camera of that kind, events included.
+- Cost, measured in the cave (a heavy scene), 144 pictures a second: widescreen none; 116% +4% of a run's CPU time,
+  130% +15%, 150% +22%, the same at every resolution; the graphics card 1.2 ms a picture at 3x and 2.5 ms at 6x,
+  up to 17% more at 130-150% and 6x.
+- `STAR_FOV_LOG=1` prints the mode, the angle written and the game's side planes once a second.
 
 ### The launcher's update (`update.cpp`, `update_win32.cpp`)
 
