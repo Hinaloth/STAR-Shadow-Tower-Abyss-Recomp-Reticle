@@ -2485,20 +2485,37 @@ namespace star
     //     list FUN_0012b600 through the thunk at 0x188f70). The game has a screen state (the word at gp - 0x7e80: 18
     //     play, 20 the pause menu, 21 its items, 22 its equipment, ...) and two tables of drawers by state, 0x1f2930
     //     and 0x1f2880, which FUN_00189f40 calls at 0x18a008 and 0x18a068, with dimmers and texts of its own around
-    //     them. Play's drawer is FUN_0019a8b0: the bars and the row of souls or ammunition. That is the HUD, whatever
-    //     the menu flag 0x201eb8 says (it is set for one frame before the menu's state comes and for nine after it
-    //     has gone: the HUD jumped to the middle for that long when "plain play" was told by the flag).
-    //   - The figure and the weapon's picture come earlier in the list, from FUN_001b37f0 (FUN_001b3fd0 calls it).
-    //   - All of it is flushed into the frame's packets by two builders, FUN_0016ef70 and FUN_00181420, which the
-    //     menus and the texts use as well. While the HUD's functions run, a quad word with VIF MARK 0x7D01 goes in
-    //     front of each batch (as labelPiece does for a model's piece), and the VIF interpreter hands that on for the
-    //     one VU1 run that follows (ps2x::vifmark::hudBatch). Only with widescreen on: nothing else reads it.
+    //     them. Play's drawer is FUN_0019a8b0, whatever the menu flag 0x201eb8 says (it is set for one frame before
+    //     the menu's state comes and for nine after it has gone: the HUD jumped to the middle for that long when
+    //     "plain play" was told by the flag). It draws two things: first the message line (FUN_0018aca0: a
+    //     dialogue's text, a pick-up's; the record at 0x4a0f54), which is not the HUD's and stays in the screen's
+    //     middle, then the HUD's elements (FUN_0019a920: the bars, the row of souls or ammunition, the figure, their
+    //     numbers), and flushes what they have queued.
+    //   - (FUN_001b37f0, earlier in the frame's list, draws the first person's arms and weapon and the weapon's
+    //     picture beside the figure as MODELS, through FUN_0016ef70: 3D, right in the game's 16:9 mode by itself.)
+    //   - The 2D is collected in two lists and flushed into the frame's packets by FUN_00181420: quads (0x48c4b0, 0x90
+    //     bytes each, how many at gp - 0x7b04; the adders FUN_00182080 and FUN_00181680 flush by themselves when the
+    //     texture changes or 16 are waiting) and text glyphs (0x48db60, how many at gp - 0x7ab0; queued by
+    //     FUN_00188010, turned into quads by FUN_00187b20). While the HUD's elements are drawn, a packet piece of
+    //     its own with VIF MARK 0x7D01 goes in front of each batch, and the VIF interpreter hands that on for the one
+    //     VU1 run that follows (ps2x::vifmark::hudBatch). Only with widescreen on: nothing else reads it.
+    //   - How the game's packets are built (found 2026-11-29, when a dialogue's text and the whole HUD vanished in
+    //     widescreen): FUN_00154a80(n) gives n quad words of the piece in the making (0x2f1990 its beginning,
+    //     0x2f1994 the place reached, 0 = none) and FUN_001549d0 closes the piece: a DMA "next" tag after it, the
+    //     layer's last tag (layer + 0x18; the layer chosen by FUN_00154700) pointed at it. The GS register packets
+    //     (FUN_001545d0 ... FUN_001544c0) take the piece to BEGIN with them: with something open in front of one
+    //     the layer's last tag is taken for the open thing's first quad word and everything put into the layer after
+    //     that is lost. A quad word of ours left open before a batch that turned out empty did exactly that as soon
+    //     as a text followed (FUN_00187b20 begins with a flush and then such a register packet). So: the mark is
+    //     written only when FUN_00181420 has quads to send, and it is closed at once (FUN_001549d0), a piece of
+    //     its own.
     // STAR_HUD_LOG=1 prints the screen state and its drawers when they change, and the boxes of the marked batches;
     // 2 also every 60th frame's steps and batches in order (with STAR_HUD_WATCH=<hex>,...: those functions' entries).
     namespace
     {
-        constexpr uint32_t kBatchA = 0x16EF70u, kBatchB = 0x181420u, kHudMark = 0x7D01u, kHudMarkOff = 0x7D00u;
-        PS2Runtime::RecompiledFunction g_batchA = nullptr, g_batchB = nullptr;
+        constexpr uint32_t kBatch = 0x181420u, kPacketClose = 0x1549D0u, kHudMark = 0x7D01u;
+        constexpr uint32_t kQuadCountFromGp = 0x7B04u; // the quads waiting for FUN_00181420: a word at gp - 0x7b04
+        PS2Runtime::RecompiledFunction g_batch = nullptr, g_packetClose = nullptr;
         // Which of the frame's 2D drawing steps is running, told by the ENTRIES of the functions that begin them (a
         // function here may be left half-way and taken up again later, when the packet space runs out and the game
         // waits: code after a call to the original is not a reliable end). The game thread.
@@ -2510,16 +2527,13 @@ namespace star
             PS2Runtime::RecompiledFunction original;
         };
         Step g_steps[] = {
-            {0x19A8B0u, 0u, true, nullptr},         // FUN_0019a8b0, the play state's drawer: the bars, the row of souls or ammunition
-            {0x189F40u, 0u, false, nullptr},        // FUN_00189f40, the whole 2D layer: its dimmers and texts come before the drawer
-            {0x1B37F0u, 0u, true, nullptr},         // FUN_001b37f0: the figure and the weapon's picture
-            {0x16B280u, 0x1B4080u, false, nullptr}, // what FUN_001b3fd0 calls after it
-            {0x1A6770u, 0x12A330u, false, nullptr}, // and what the frame's list calls after FUN_001b3fd0
-            {0x12A070u, 0u, false, nullptr},        // the frame's list begins
-            {0x12B600u, 0u, false, nullptr},        // (the other list: the title, loading)
+            {0x19A920u, 0x19A8F0u, true, nullptr}, // FUN_0019a920 called by the play state's drawer: the HUD's elements
+            {0x18ACA0u, 0u, false, nullptr},       // FUN_0018aca0: the message line (the drawer draws it first)
+            {0x189F40u, 0u, false, nullptr},       // FUN_00189f40, the whole 2D layer: its dimmers and texts come before the drawer
+            {0x12A070u, 0u, false, nullptr},       // the frame's list begins
+            {0x12B600u, 0u, false, nullptr},       // (the other list: the title, loading)
         };
         bool g_inHud = false;
-        uint32_t g_lastStep = 0;
         // STAR_HUD_LOG=2 (a diagnostic): every 60th frame's steps and batches in their order, with the entries of the
         // functions in STAR_HUD_WATCH=<hex>,... (up to 12) among them.
         int g_hudLog = -1;
@@ -2571,61 +2585,54 @@ namespace star
                 }
             }
             if (step.from == 0u || getRegU32(ctx, 31) == step.from)
-            {
                 g_inHud = step.hud;
-                g_lastStep = step.function;
-            }
             step.original(rdram, ctx, runtime); // nothing after the call
         }
 
-        bool g_hudMarkOut = false; // the last mark written says "the HUD's"
-
-        void markHudBatch(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        void batchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t from = getRegU32(ctx, 31);
             const bool hud = g_inHud;
             if (from == 0x18A078u)
-                g_inHud = false; // FUN_00189f40's own batch right after the state's drawer: the drawer's last
+                g_inHud = false; // FUN_00189f40's own flush right after the state's drawer: the drawer's last
+            const int32_t quads = static_cast<int32_t>(guestWord(rdram, getRegU32(ctx, 28) - kQuadCountFromGp));
             if (hudTrace())
-                std::printf("[hud]   batch from %08x (%s)%c", from, hud ? "HUD" : "not", 10);
-            if (!g_packetQuadword || !live().wideScreen.load(std::memory_order_relaxed))
-                return;
-            if (!hud && !g_hudMarkOut)
-                return; // nothing to say, nothing to take back
-            g_hudMarkOut = hud;
-            R5900Context scratch = *ctx;
-            SET_GPR_U32(&scratch, 4, 1u);
-            SET_GPR_U32(&scratch, 29, getRegU32(ctx, 29) - 0x100u);
-            SET_GPR_U32(&scratch, 31, 0u);
-            scratch.pc = kPacketQuadword;
-            g_packetQuadword(rdram, &scratch, runtime);
-            const uint32_t at = getRegU32(&scratch, 2) & 0x1FFFFFFFu;
-            if (!inRam(at) || (at & 15u) != 0u)
-                return;
-            // DMA CNT 0; VIF MARK, NOP. A batch that turns out empty sends no program run: the mark would wait for
-            // the next run, so the first batch that is not the HUD's takes it back (kHudMarkOff).
-            const uint32_t words[4] = {0x10000000u, 0u, 0x07000000u | (hud ? kHudMark : kHudMarkOff), 0u};
-            std::memcpy(rdram + at, words, sizeof(words));
-        }
-
-        void batchAHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-        {
-            markHudBatch(rdram, ctx, runtime);
-            g_batchA(rdram, ctx, runtime); // nothing after the call
-        }
-
-        void batchBHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-        {
-            markHudBatch(rdram, ctx, runtime);
-            g_batchB(rdram, ctx, runtime); // nothing after the call
+                std::printf("[hud]   batch from %08x: %d quads (%s)%c", from, quads, hud ? "HUD" : "not", 10);
+            // STAR_HUD_MARK=0 (a test): no marks
+            static const bool off = [] { const char *e = std::getenv("STAR_HUD_MARK"); return e && *e == '0'; }();
+            // Only a batch that will be sent (the function does nothing without quads), and the mark closed at once:
+            // see "How the game's packets are built" above.
+            if (hud && quads > 0 && !off && g_packetQuadword && g_packetClose && live().wideScreen.load(std::memory_order_relaxed))
+            {
+                R5900Context scratch = *ctx;
+                SET_GPR_U32(&scratch, 4, 1u);
+                SET_GPR_U32(&scratch, 29, getRegU32(ctx, 29) - 0x100u);
+                SET_GPR_U32(&scratch, 31, 0u);
+                scratch.pc = kPacketQuadword;
+                g_packetQuadword(rdram, &scratch, runtime);
+                const uint32_t at = getRegU32(&scratch, 2) & 0x1FFFFFFFu;
+                if (inRam(at) && (at & 15u) == 0u)
+                {
+                    const uint32_t words[4] = {0x10000000u, 0u, 0x07000000u | kHudMark, 0u}; // DMA CNT 0; VIF MARK, NOP
+                    std::memcpy(rdram + at, words, sizeof(words));
+                }
+                scratch = *ctx;
+                SET_GPR_U32(&scratch, 29, getRegU32(ctx, 29) - 0x100u);
+                SET_GPR_U32(&scratch, 31, 0u);
+                scratch.pc = kPacketClose;
+                g_packetClose(rdram, &scratch, runtime);
+            }
+            g_batch(rdram, ctx, runtime); // nothing after the call
         }
 
         bool installHudSteps(PS2Runtime &runtime)
         {
-            static const PS2Runtime::RecompiledFunction hooks[] = {&stepHook<0>, &stepHook<1>, &stepHook<2>, &stepHook<3>,
-                                                                   &stepHook<4>, &stepHook<5>, &stepHook<6>};
+            static const PS2Runtime::RecompiledFunction hooks[] = {&stepHook<0>, &stepHook<1>, &stepHook<2>, &stepHook<3>, &stepHook<4>};
             static_assert(std::size(hooks) == std::size(g_steps));
-            bool all = replace(runtime, kBatchA, &batchAHook, g_batchA) && replace(runtime, kBatchB, &batchBHook, g_batchB);
+            bool all = replace(runtime, kBatch, &batchHook, g_batch);
+            if (runtime.hasFunction(kPacketClose))
+                g_packetClose = runtime.lookupFunction(kPacketClose);
+            all = all && g_packetClose != nullptr;
             for (size_t i = 0; i < std::size(g_steps); ++i)
                 all = replace(runtime, g_steps[i].function, hooks[i], g_steps[i].original) && all;
             if (const char *e = std::getenv("STAR_HUD_WATCH"))

@@ -124,7 +124,7 @@ namespace star
         // quarters of its distance from a fixed line: the screen's middle for everything (menus and texts keep their
         // layout, in the middle 4:3 of the screen), the screen's own edge for the HUD's batches (they stay in their
         // corners). Which batches are the HUD's is told by the game's side, where they are made (game_fixes.cpp,
-        // markHudBatch). A single piece as wide as the screen (a dimmer, a fade of the 2D layer) is left to cover it
+        // batchHook). A single piece as wide as the screen (a dimmer, a fade of the 2D layer) is left to cover it
         // all.
         constexpr uint32_t kQuadKick = 0x3C50u;
         constexpr int kLeft = 1728 * 16, kTop = 1824 * 16, kWidth = 640 * 16, kHeight = 448 * 16;
