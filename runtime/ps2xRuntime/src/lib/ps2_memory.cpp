@@ -1,5 +1,6 @@
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_pass_helpers.h"
 #include "runtime/ps2_dma_chain.h"
 #include "ipu/ps2_ipu_compat.h"
 #include "runtime/ps2_address.h"
@@ -543,10 +544,33 @@ static inline uint32_t gs_vram_offset(uint32_t basePage, uint32_t x, uint32_t y,
     return basePage * 2048 + y * strideBytes + x * 4;
 }
 
+// STAR 2026-11-29 (runtime/ps2_pass_helpers.h): an object made by ps2xNewVif1State holds a VIF1's registers and a
+// VU1's two memories and nothing else, for a thread that runs a frame's VIF1 stream once more. The scratchpad's
+// address is the whole process's: such an object must leave it alone.
+namespace
+{
+    thread_local bool t_vif1StateOnly = false;
+}
+
 PS2Memory::PS2Memory()
     : m_rdram(nullptr), m_scratchpad(nullptr), iop_ram(nullptr), m_seenGifCopy(false), m_gsVRAM(nullptr)
 {
-    ps2SetScratchpadHostPtr(nullptr);
+    if (!t_vif1StateOnly)
+        ps2SetScratchpadHostPtr(nullptr);
+}
+
+PS2Memory *ps2xNewVif1State()
+{
+    t_vif1StateOnly = true;
+    PS2Memory *memory = new PS2Memory();
+    t_vif1StateOnly = false;
+    memory->m_vu1Code = new uint8_t[PS2_VU1_CODE_SIZE];
+    memory->m_vu1Data = new uint8_t[PS2_VU1_DATA_SIZE];
+    std::memset(memory->m_vu1Code, 0, PS2_VU1_CODE_SIZE);
+    std::memset(memory->m_vu1Data, 0, PS2_VU1_DATA_SIZE);
+    std::memset(&memory->vif1_regs, 0, sizeof(memory->vif1_regs));
+    memory->markVU1CodeModified();
+    return memory;
 }
 
 PS2Memory::~PS2Memory()

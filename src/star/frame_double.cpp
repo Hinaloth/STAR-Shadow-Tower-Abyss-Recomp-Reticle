@@ -6,6 +6,7 @@
 
 #include "ps2_runtime.h"
 #include "runtime/ps2_async_vif.h"
+#include "runtime/ps2_pass_helpers.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "star/window_watch.h"
 
@@ -648,6 +649,13 @@ namespace star
             int lossSeen = 0;                     // frames since
             double heavyMs = 0.0;                 // the work's time, at the rate given up for losing pictures
             int heavyStride = 0;                  // that rate (0: none)
+            // STAR 2026-11-29: a frame's passes side by side on helper threads (runtime/ps2_pass_helpers.h) where one
+            // after the other they do not fit in the frame's time. What the choice goes by, kept from where the
+            // rate is chosen to where the frame's pictures are known:
+            bool side = false;
+            double planOwnMs = 0.0, planPassMs = 0.0, planFrameMs = 0.0, planPerFrame = 0.0;
+            bool planOwnIsPicture = false;
+            int planHelpers = 0;
             int strideTight = 0;            // frames in a row that wanted fewer pictures
             bool screenKnown = false;       // Windows gave the screen's refresh timing
             int holdTold = -1;              // the hold last given to the renderer (fd_hold)
@@ -946,12 +954,29 @@ namespace star
                         return ownMs + extra * passMs <= frameMs * share && passMs <= 1.15 * periodMs * stride;
                     return ownMs + extra * passMs <= frameMs * share && (extra - 1.0) * passMs <= 3.0 + extra * periodMs * stride;
                 };
+                // STAR 2026-11-29: or side by side on the helper threads (runtime/ps2_pass_helpers.h): the passes then
+                // take the time of one (as many at a time as there are helpers; each a little longer than alone, and
+                // a millisecond to hand their packets on in order), and all of it is to be done well inside the
+                // frame's time: the worker waits for them, and the game's next frame waits for the worker.
+                const int helpers = ps2x::asyncvif::passHelpers();
+                const auto sideFits = [&](int stride)
+                {
+                    const double extra = std::max(0.0, passes(stride) - (ownIsPicture ? 1.0 : 0.0));
+                    return helpers > 0 && extra >= 2.0 && ownMs + std::ceil(extra / helpers) * passMs * 1.2 + 1.0 <= frameMs * 0.9;
+                };
+                s.planHelpers = helpers;
+                s.planOwnMs = ownMs;
+                s.planPassMs = passMs;
+                s.planFrameMs = frameMs;
+                s.planPerFrame = perFrame;
+                s.planOwnIsPicture = ownIsPicture;
                 int wanted = 1;
-                while (wanted < 16 && (passes(wanted) > s.maxPerFrame || !fits(wanted, s.workShare)))
+                while (wanted < 16 && (passes(wanted) > s.maxPerFrame || !(fits(wanted, s.workShare) || sideFits(wanted))))
                     ++wanted;
                 // The first picture's turn comes when the game's own run and one pass are done, with some room.
+                // (Side by side a pass's packets reach the renderer only when the pass is done: a little more.)
                 if (!s.marginFixed)
-                    s.marginNs = static_cast<long long>(std::clamp(ownMs + passMs + 3.0, 5.0, 25.0) * 1e6);
+                    s.marginNs = static_cast<long long>(std::clamp(ownMs + passMs * (s.side ? 1.2 : 1.0) + (s.side ? 5.0 : 3.0), 5.0, 25.0) * 1e6);
                 if (s.stride == 0)
                     s.stride = wanted;
                 else if (wanted > s.stride)
@@ -961,7 +986,7 @@ namespace star
                     // rate is a visible change of rhythm (STAR 2026-11-24: 72 <-> 48 a second on the user's 144 Hz
                     // screen came and went with the scene's weight, felt as the vibration returning).
                     s.strideCalm = 0;
-                    if (!fits(s.stride, 1.6) || ++s.strideTight >= 15)
+                    if (!(fits(s.stride, 1.6) || sideFits(s.stride)) || ++s.strideTight >= 15)
                     {
                         s.stride = wanted;
                         s.strideTight = 0;
@@ -972,7 +997,7 @@ namespace star
                     s.strideTight = 0;
                     // more pictures only when there has been room for them for two seconds
                     int roomy = wanted;
-                    while (roomy < s.stride && (passes(roomy) > s.maxPerFrame || !fits(roomy, s.workShare * 0.9)))
+                    while (roomy < s.stride && (passes(roomy) > s.maxPerFrame || !(fits(roomy, s.workShare * 0.9) || sideFits(roomy))))
                         ++roomy;
                     if (roomy >= s.stride)
                         s.strideCalm = 0;
@@ -1008,7 +1033,8 @@ namespace star
                     s.lossFrames = frames;
                     s.lossCut = cut;
                     s.lossSeen = 0;
-                    if (n >= 20u && lost * 5u > n && s.stride >= 1 && s.stride < 8)
+                    // (not side by side: fewer passes take no less time there, and none is given up half-way)
+                    if (n >= 20u && lost * 5u > n && s.stride >= 1 && s.stride < 8 && !s.side)
                     {
                         s.heavyMs = workAt(s.stride);
                         s.heavyStride = s.stride;
@@ -1016,6 +1042,8 @@ namespace star
                         s.strideCalm = 0;
                     }
                 }
+                if (s.heavyStride > 0 && s.side)
+                    s.heavyStride = 0;
                 if (s.heavyStride > 0)
                 {
                     if (s.stride < s.heavyStride + 1)
@@ -1038,6 +1066,31 @@ namespace star
             live().screenHz100.store(static_cast<int>(1e11 / static_cast<double>(period)), std::memory_order_relaxed);
             live().pictures100.store(static_cast<int>(1e11 / static_cast<double>(period) / s.stride), std::memory_order_relaxed);
             const int stride = s.stride;
+            {
+                // STAR 2026-11-29: this frame's passes on the helper threads (runtime/ps2_pass_helpers.h) whenever
+                // there are helpers and two passes or more. (First tried only where the work would not fit one after
+                // the other, 85% of the frame's time, and back below 55%, then 35%: a pass takes less time on a helper
+                // than on the worker, 2.1 ms against some 4 in the same view, so the two sums are not the same
+                // measure and the choice went to and fro every few seconds with a late picture now and then. And the
+                // helpers are the better way in a light scene as well: see the spacing.)
+                // On the helpers each pass starts a spacing after the one before, as late as leaves all of them
+                // done at 95% of the frame's time (a pass that starts later takes the mouse later: lateCamera's
+                // lead. Measured in the hub with the test mouse: 80% gave a lead of 32.5 ms where the worker alone
+                // had 26.6, because its passes, 7.9 ms each there against 4 on a helper, ran into the next frame's
+                // time and so started late), but no more than a picture's time apart (each is done before its turn
+                // then), and no closer together than the helpers can take.
+                const double extra = std::max(0.0, std::ceil(s.planPerFrame / stride - 0.05) - (s.planOwnIsPicture ? 1.0 : 0.0));
+                const bool side = s.planHelpers > 0 && extra >= 2.0;
+                const double room = s.planFrameMs * 0.95 - s.planOwnMs - 1.2 * s.planPassMs - 1.0; // from the first one's start to the last one's
+                const double closest = 1.2 * s.planPassMs / std::max(1, s.planHelpers), widest = std::max(closest, static_cast<double>(period) / 1e6 * stride);
+                const double spacing = side ? std::clamp(room / (extra - 1.0), closest, widest) : 0.0;
+                if (side != s.side && s.log)
+                    std::printf("[smooth] frame %llu: the passes %s (own run %.1f ms, a pass %.1f ms, %.0f passes a frame of %.1f ms, started %.1f ms apart)%c",
+                                static_cast<unsigned long long>(s.frames), side ? "on the helper threads from here" : "one after the other on the worker again",
+                                s.planOwnMs, s.planPassMs, extra, s.planFrameMs, spacing, 10);
+                s.side = side;
+                ps2x::asyncvif::setPassesSideBySide(side, spacing);
+            }
             {
                 // Windows is told for how many refreshes each picture stays (a real screen only), so that a picture handed
                 // over a little late moves the whole row one refresh on instead of shortening its neighbour.

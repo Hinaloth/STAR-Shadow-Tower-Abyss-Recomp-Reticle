@@ -1,4 +1,5 @@
 #include "runtime/ps2_async_vif.h"
+#include "runtime/ps2_pass_helpers.h"
 #include "ps2_runtime.h"
 #include "ps2_module_table.h"
 #include "runtime/ps2_save_state.h"
@@ -79,6 +80,8 @@ namespace
         struct Entry { uint64_t calls = 0, cycles = 0; long long ns = 0; };
         static std::map<uint32_t, Entry> entries;
         static long long last = 0;
+        static std::mutex mutex; // (the passes' helper threads run VU1s too: runtime/ps2_pass_helpers.h)
+        std::lock_guard<std::mutex> lock(mutex);
         const long long now = vu1ProfileNow();
         Entry &entry = entries[pc | (resumed ? 0x80000000u : 0u)];
         ++entry.calls;
@@ -1105,6 +1108,53 @@ namespace
     }
 }
 
+// STAR 2026-11-29: the extra passes' helpers (runtime/ps2_pass_helpers.h). Each has a VIF1 and VU1 state of its own;
+// before a frame's passes the worker copies the game's (as its own run of the frame left them) into s_passStart, and
+// each helper takes that as its state before its pass.
+namespace
+{
+    struct PassHelper
+    {
+        PS2Memory *memory = nullptr;
+        VU1Interpreter vu{VU1Interpreter::Unit::VU1};
+        GifArbiter arbiter;
+    };
+    struct PassStart
+    {
+        VIFRegisters vif{};
+        uint8_t vuData[PS2_VU1_DATA_SIZE]{};
+        uint8_t vuCode[PS2_VU1_CODE_SIZE]{};
+        bool path3Masked = false;
+        std::vector<std::vector<uint8_t>> path3Fifo;
+        uint32_t pendingImageQwc = 0u;
+        bool pendingDirectHl = false;
+        uint32_t ownerPending = 0xFFFFFFFFu, ownerCurrent = 0u;
+        std::unique_ptr<VU1Interpreter> vu;
+    };
+    std::vector<std::unique_ptr<PassHelper>> s_passHelpers;
+    std::unique_ptr<PassStart> s_passStart;
+
+    void loadPassStart(PassHelper &helper)
+    {
+        const PassStart &start = *s_passStart;
+        PS2Memory &memory = *helper.memory;
+        memory.vif1_regs = start.vif;
+        std::memcpy(memory.m_vu1Data, start.vuData, PS2_VU1_DATA_SIZE);
+        if (std::memcmp(memory.m_vu1Code, start.vuCode, PS2_VU1_CODE_SIZE) != 0)
+        {
+            std::memcpy(memory.m_vu1Code, start.vuCode, PS2_VU1_CODE_SIZE);
+            memory.markVU1CodeModified();
+        }
+        memory.m_path3Masked = start.path3Masked;
+        memory.m_path3MaskedFifo = start.path3Fifo;
+        memory.m_vif1PendingPath2ImageQwc = start.pendingImageQwc;
+        memory.m_vif1PendingPath2DirectHl = start.pendingDirectHl;
+        if (start.vu)
+            helper.vu = *start.vu; // (what it has decoded is of the game's memory: looked up anew for this one)
+        ps2x::vifmark::setOwnerState(start.ownerPending, start.ownerCurrent);
+    }
+}
+
 bool PS2Runtime::syncCoreSubsystems()
 {
     uint8_t *const rdram = m_memory.getRDRAM();
@@ -1189,6 +1239,69 @@ bool PS2Runtime::syncCoreSubsystems()
                                              (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                              (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
                                              (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+    if (s_passHelpers.empty())
+    {
+        std::vector<ps2x::asyncvif::PassHelperSetup> setups;
+        const int wanted = ps2x::asyncvif::wantedPassHelpers();
+        for (int index = 0; index < wanted; ++index)
+        {
+            auto made = std::make_unique<PassHelper>();
+            PassHelper *helper = made.get();
+            helper->memory = ps2xNewVif1State();
+            helper->arbiter.setProcessPacketFn([](const uint8_t *data, uint32_t size)
+                                               { ps2x::asyncvif::submitGif(data, size); });
+            helper->memory->setGifArbiter(&helper->arbiter);
+            helper->memory->setVu1MscalCallback([this, helper](uint32_t startPC, uint32_t top, uint32_t itop)
+                                                {
+                                                    const uint32_t fbrst = ps2x::asyncvif::currentFbrst();
+                                                    VU1Interpreter &vu = helper->vu;
+                                                    vu.state().dBitEnabled = (fbrst & (1u << 10)) != 0u;
+                                                    vu.state().tBitEnabled = (fbrst & (1u << 11)) != 0u;
+                                                    const uint64_t vu1Start = vu.state().cycles;
+                                                    const long long profileStart = vu1ProfileNow();
+                                                    vu.execute(helper->memory->getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                               helper->memory->getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                               m_gs, helper->memory, startPC, top, itop, kVu1Slice);
+                                                    vu1ProfileNote(startPC, false, profileStart, vu.state().cycles - vu1Start);
+                                                    finishVu1Program(vu, *helper->memory, m_gs, top, itop, "MSCAL", startPC, vu1Start); });
+            helper->memory->setVu1MscntCallback([this, helper](uint32_t top, uint32_t itop)
+                                                {
+                                                    const uint32_t fbrst = ps2x::asyncvif::currentFbrst();
+                                                    VU1Interpreter &vu = helper->vu;
+                                                    vu.state().dBitEnabled = (fbrst & (1u << 10)) != 0u;
+                                                    vu.state().tBitEnabled = (fbrst & (1u << 11)) != 0u;
+                                                    const uint64_t vu1Start = vu.state().cycles;
+                                                    const uint32_t vu1Pc = vu.state().pc;
+                                                    const long long profileStart = vu1ProfileNow();
+                                                    vu.resume(helper->memory->getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                              helper->memory->getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                              m_gs, helper->memory, top, itop, kVu1Slice);
+                                                    vu1ProfileNote(vu1Pc, true, profileStart, vu.state().cycles - vu1Start);
+                                                    finishVu1Program(vu, *helper->memory, m_gs, top, itop, "MSCNT", vu1Pc, vu1Start); });
+            setups.push_back({helper->memory, [helper] { loadPassStart(*helper); }});
+            s_passHelpers.push_back(std::move(made));
+        }
+        if (!setups.empty())
+        {
+            s_passStart = std::make_unique<PassStart>();
+            ps2x::asyncvif::setPassHelpers([this]
+                                           {
+                                               PassStart &start = *s_passStart;
+                                               start.vif = m_memory.vif1_regs;
+                                               std::memcpy(start.vuData, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE);
+                                               std::memcpy(start.vuCode, m_memory.getVU1Code(), PS2_VU1_CODE_SIZE);
+                                               start.path3Masked = m_memory.m_path3Masked;
+                                               start.path3Fifo = m_memory.m_path3MaskedFifo;
+                                               start.pendingImageQwc = m_memory.m_vif1PendingPath2ImageQwc;
+                                               start.pendingDirectHl = m_memory.m_vif1PendingPath2DirectHl;
+                                               ps2x::vifmark::ownerState(start.ownerPending, start.ownerCurrent);
+                                               if (start.vu)
+                                                   *start.vu = m_vu1;
+                                               else
+                                                   start.vu = std::make_unique<VU1Interpreter>(m_vu1); },
+                                           std::move(setups));
+        }
+    }
     resetIop();
     m_vu0.reset();
     m_vu1.reset();

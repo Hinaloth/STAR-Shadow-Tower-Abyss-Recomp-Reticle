@@ -24,6 +24,7 @@
 #include "star/shadow_volumes.h"
 
 #include "runtime/ps2_vu1_hooks.h"
+#include "runtime/ps2_pass_helpers.h"
 #include "runtime/ps2_vu1_program_hook.h"
 #include "star/live_settings.h"
 
@@ -355,7 +356,23 @@ namespace star
             bool lightSent = false;
             float caster[4] = {};
             bool casterSent = false;
-        } g_walls; // the VIF thread only
+            uint64_t run = 0; // ps2x::asyncvif::passRunSerial() when this was last looked at
+        };
+        // What this thread's stream has told the renderer last. A frame's extra passes may run on threads of their
+        // own (runtime/ps2_pass_helpers.h); the run that comes before one in the GIF's order was then made by another
+        // thread, so each run tells everything anew (wallsOfThisRun).
+        thread_local WallsMarkers g_walls;
+
+        WallsMarkers &wallsOfThisRun()
+        {
+            WallsMarkers &walls = g_walls;
+            if (const uint64_t run = ps2x::asyncvif::passRunSerial(); run != walls.run)
+            {
+                walls = WallsMarkers{};
+                walls.run = run;
+            }
+            return walls;
+        }
 
         void putMarker(std::vector<uint8_t> &out, uint32_t tag, uint32_t index, float value)
         {
@@ -421,6 +438,7 @@ namespace star
         void sendWalls(const uint8_t *vu, uint32_t h, uint32_t top, int32_t count, Bones &bones, const V4 &light, double length,
                        std::vector<uint8_t> &out)
         {
+            WallsMarkers &walls = wallsOfThisRun();
             // the projection: p * clip * screen * viewport (row vectors), the viewport as in project()
             Matrix clip, screen;
             clip.load(vu, 4u);
@@ -448,13 +466,13 @@ namespace star
                     projection[r * 4 + c] = static_cast<float>(f[r][c]);
             size_t tagAt = 0;
             openMarkers(out, tagAt);
-            if (!g_walls.projectionSent || std::memcmp(g_walls.projection, projection, sizeof(projection)) != 0)
+            if (!walls.projectionSent || std::memcmp(walls.projection, projection, sizeof(projection)) != 0)
             {
                 double inv[4][4];
                 if (invert4(f, inv) && std::fabs(inv[2][3]) > 1e-30)
                 {
-                    std::memcpy(g_walls.projection, projection, sizeof(projection));
-                    g_walls.projectionSent = true;
+                    std::memcpy(walls.projection, projection, sizeof(projection));
+                    walls.projectionSent = true;
                     // the shader's row j (h_j = dot(row_j, s)) = column j of the matrix (row vectors: h = s * M)
                     for (int j = 0; j < 4; ++j)
                         for (int i = 0; i < 4; ++i)
@@ -468,10 +486,10 @@ namespace star
                 }
             }
             const float toLight[3] = {static_cast<float>(-light.x / length), static_cast<float>(-light.y / length), static_cast<float>(-light.z / length)};
-            if (!g_walls.lightSent || std::memcmp(g_walls.light, toLight, sizeof(toLight)) != 0)
+            if (!walls.lightSent || std::memcmp(walls.light, toLight, sizeof(toLight)) != 0)
             {
-                std::memcpy(g_walls.light, toLight, sizeof(toLight));
-                g_walls.lightSent = true;
+                std::memcpy(walls.light, toLight, sizeof(toLight));
+                walls.lightSent = true;
                 for (int i = 0; i < 3; ++i)
                     putMarker(out, 0x53544Cu, static_cast<uint32_t>(i), toLight[i]);
             }
@@ -496,10 +514,10 @@ namespace star
                 for (const V4 &c : corners)
                     radius = std::max(radius, std::sqrt((c.x - mid[0]) * (c.x - mid[0]) + (c.y - mid[1]) * (c.y - mid[1]) + (c.z - mid[2]) * (c.z - mid[2])));
                 const float caster[4] = {static_cast<float>(mid[0]), static_cast<float>(mid[1]), static_cast<float>(mid[2]), static_cast<float>(radius)};
-                if (!g_walls.casterSent || std::memcmp(g_walls.caster, caster, sizeof(caster)) != 0)
+                if (!walls.casterSent || std::memcmp(walls.caster, caster, sizeof(caster)) != 0)
                 {
-                    std::memcpy(g_walls.caster, caster, sizeof(caster));
-                    g_walls.casterSent = true;
+                    std::memcpy(walls.caster, caster, sizeof(caster));
+                    walls.casterSent = true;
                     for (int i = 0; i < 4; ++i)
                         putMarker(out, 0x535443u, static_cast<uint32_t>(i), caster[i]);
                 }
@@ -534,7 +552,7 @@ namespace star
 
             // STAR_VOLUME_MESH_LOG=<n> (tests): from the n-th batch, 80 batches: is each piece's shadow mesh closed?
             static const long meshLog = [] { const char *v = std::getenv("STAR_VOLUME_MESH_LOG"); return v ? std::atol(v) : 0L; }();
-            static long batchNumber = 0;
+            thread_local long batchNumber = 0;
             ++batchNumber;
             if (meshLog > 0 && batchNumber >= meshLog && batchNumber < meshLog + 400)
             {
@@ -609,7 +627,7 @@ namespace star
                     }
                 return list;
             }();
-            static int sinceFirst = 1000;
+            thread_local int sinceFirst = 1000;
             sinceFirst = count == 16 ? 0 : sinceFirst + 1;
             if (!skipList.empty() && std::find(skipList.begin(), skipList.end(), sinceFirst) != skipList.end())
                 for (int32_t k = 0; k < count; ++k)

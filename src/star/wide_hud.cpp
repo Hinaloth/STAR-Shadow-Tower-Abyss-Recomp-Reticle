@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <vector>
 
 // STAR 2026-11-29: the HUD in widescreen (wide_hud.h).
@@ -84,6 +85,8 @@ namespace star
                 int x0 = 0, x1 = 0;
             };
             static std::map<uint32_t, Seen> seen;
+            static std::mutex mutex; // (a frame's passes run on several threads: runtime/ps2_pass_helpers.h)
+            std::lock_guard<std::mutex> lock(mutex);
             static std::vector<Vertex> vertices;
             uint32_t prim = 0;
             Seen &one = seen[kickPc];
@@ -128,7 +131,7 @@ namespace star
 
         void narrow(uint8_t *packet, uint32_t size)
         {
-            static std::vector<Vertex> vertices; // (the VU thread only)
+            thread_local std::vector<Vertex> vertices; // (per thread: a frame's passes run on several, runtime/ps2_pass_helpers.h)
             uint32_t prim = 0;
             if (!read(packet, size, vertices, prim) || vertices.size() < 4u)
                 return;

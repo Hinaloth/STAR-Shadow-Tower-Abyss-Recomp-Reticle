@@ -2,6 +2,7 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_vu1_hooks.h"
 #include "runtime/ps2_vu1_program_hook.h"
+#include "runtime/ps2_pass_helpers.h"
 #include <atomic>
 #include <algorithm>
 #include <cstring>
@@ -71,7 +72,8 @@ static bool vifOwnerLabelsOn()
     }();
     return on;
 }
-static uint32_t s_vifOwnerPending = 0xFFFFFFFFu;
+// (per thread since 2026-11-29: a frame's extra passes run on threads of their own, runtime/ps2_pass_helpers.h)
+static thread_local uint32_t s_vifOwnerPending = 0xFFFFFFFFu;
 // STAR 2026-11-29: a second kind of MARK from the game layer (game_fixes.cpp, hudBatchHook): 0x7D01 in front of a 2D
 // batch says that the VU1 program run that follows draws a piece of the HUD. It holds for that one run: star's PATH1
 // filter (wide_hud.cpp) asks with ps2x::vifmark::hudBatch() while the run's packets pass. Per thread: the thread that
@@ -83,7 +85,21 @@ namespace ps2x::vifmark
     constexpr uint32_t kNoHudBatch = 0x7D00u; // takes a mark back that no program run has used (an empty batch)
     bool hudBatch() { return t_vifHudNow; }
 }
-static uint32_t s_vifOwnerCurrent = 0u;
+static thread_local uint32_t s_vifOwnerCurrent = 0u;
+namespace ps2x::vifmark
+{
+    void ownerState(uint32_t &pending, uint32_t &current)
+    {
+        pending = s_vifOwnerPending;
+        current = s_vifOwnerCurrent;
+    }
+    void setOwnerState(uint32_t pending, uint32_t current)
+    {
+        s_vifOwnerPending = pending;
+        s_vifOwnerCurrent = current;
+        t_vifHudPending = t_vifHudNow = false;
+    }
+}
 
 static void sendVifOwner(PS2Memory &memory, uint32_t owner)
 {

@@ -716,17 +716,34 @@ namespace
         t_vu1Natives = nullptr;
         if (!registry.enabled || (registry.programs.empty() && registry.units.empty()) || !memory)
             return nullptr;
-        const uint64_t generation = memory->getVU1CodeGeneration();
-        if (registry.memory != memory || registry.code != vuCode || registry.generation != generation)
+        // STAR 2026-11-29: what was found last is kept per thread (several VU1s run at a time, each with a micro
+        // memory of its own: runtime/ps2_pass_helpers.h), and the search, which adds to the registry's lists, is
+        // one thread's at a time. What it hands out (a table, a list of native programs) is never taken away again.
+        struct Found
         {
-            registry.memory = memory;
-            registry.code = vuCode;
-            registry.generation = generation;
-            registry.current = findCompiledVu1Image(registry, vuCode, codeSize);
+            const PS2Memory *memory = nullptr;
+            const uint8_t *code = nullptr;
+            uint64_t generation = ~0ull;
+            VU1InterpreterAccess::CompiledProgram program = nullptr;
+            const VU1InterpreterAccess::FastBlock *table = nullptr;
+            const std::vector<Vu1NativeSlot> *natives = nullptr;
+        };
+        static thread_local Found found;
+        const uint64_t generation = memory->getVU1CodeGeneration();
+        if (found.memory != memory || found.code != vuCode || found.generation != generation)
+        {
+            static std::mutex search;
+            std::lock_guard<std::mutex> lock(search);
+            found.memory = memory;
+            found.code = vuCode;
+            found.generation = generation;
+            found.program = findCompiledVu1Image(registry, vuCode, codeSize);
+            found.table = registry.currentTable;
+            found.natives = registry.currentNatives;
         }
-        t_vu1AssembledTable = registry.currentTable;
-        t_vu1Natives = registry.currentNatives;
-        return registry.current;
+        t_vu1AssembledTable = found.table;
+        t_vu1Natives = found.natives;
+        return found.program;
     }
 
     // VU0 micro mode, ahead-of-time compiled like VU1. The runtime backs the 4 KB VU0 code/data memories with 16 KB

@@ -372,8 +372,36 @@ the camera and every object moved part of the way from the previous frame to thi
   down (evenly spaced pictures instead of four and a gap), and comes back only when the work's time at the rate it
   left has fallen by a sixth. Where the time goes: `PS2X_VU1_PROFILE=1` prints the host's time by VU1 program.
   In map-heavy places two programs take over 90% of it: 0x1b90 (the map's batches, some 350 a frame) and 0x4b0
-  (models). One VU thread does every run; more pictures in such places would need the runs spread over threads
-  or these two programs written natively (`ps2_vu1_native.h`).
+  (models). Writing these two natively (`ps2_vu1_native.h`) would make every run shorter; not done.
+- **A frame's passes run on helper threads (`runtime/ps2_pass_helpers.h`, since 2026-11-29).** One thread did the
+  game's own run of a frame and every pass after it; where a run takes 8 ms, five do not fit in a frame of 33.
+  Now each pass runs on a helper thread with a VIF1 and a VU1 of its own, and the worker hands their GIF packets
+  on in the passes' order (a pass's packets when it is done and every pass before it has been, then its
+  pictures' markers).
+  - What a helper has of its own: a `PS2Memory` object that is only VIF1's registers and VU1's two memories
+    (`ps2xNewVif1State`: no RAM; its constructor must leave the scratchpad's address alone, which is the whole
+    process's), a `VU1Interpreter`, a `GifArbiter`. Before a frame's passes the worker copies the game's VIF1 and
+    VU1 as its own run left them (the snapshot); each helper takes that before its pass. The game's VIF1 and VU1
+    are not touched by a pass.
+  - What had to become per thread: the owner labels' state in the VIF1 interpreter, the compiled code's copies
+    of VU1's registers (`vu1NormShadow`), the choice of the compiled program for a micro memory (with the search
+    behind one lock), the 2D filter's scratch list, and what `shadow_volumes.cpp` remembers of "what the
+    renderer was told last": each run now tells it anew (`passRunSerial`), because the run before it in the GIF's
+    order was made on another thread.
+  - When: whenever there are helpers and two passes or more in a frame (a 60 Hz screen at 30 frames has one:
+    as before, on the worker). How many helpers: half the PC's logical cores less one, 8 at most; 2 with six or
+    seven cores, none below (`PS2X_PASS_THREADS=<n>`, 0 = the old way).
+  - Each pass starts a spacing after the one before: as late as leaves all of them done at 95% of the frame's
+    time, no more than a picture's time apart. A pass that starts later takes the mouse later (`lateCamera`'s
+    lead): with 80% the lead in the hub was 32.5 ms against 26.6 on the worker alone; with 95% it is 28.3.
+  - Checked: `PS2X_PASS_VERIFY=1` runs every pass on the worker as well and compares the GIF packets (thousands
+    of passes, 0 differ); the self-tests 1 and 2, 4:3 and widescreen. Measured in the user's heavy place (a run of
+    8 ms): 144 pictures a second where it was 72, a frame's work 16 to 29 ms where it was 40, the worker half
+    idle; turning there with the pad, uneven hand-overs 3 to 9 of 2200 pictures against 760 on the worker alone.
+    A pass takes less time on a helper than on the worker (2 to 4 ms against 4 to 8 in the same views).
+  - Not done: letting a frame's last passes run into the next frame's own run (the worker waits for the helpers
+    now). That would let every pass start just before its picture's turn, and take the mouse's lead from some
+    28 ms to some 12.
 - **The game's own run of a frame is the frame's first picture.** It is given a pass's patches before it runs, so a
   frame of five pictures costs five runs over the drawing stream, not six. This was first done for the mouse only;
   with a controller the sixth run did not fit in heavy scenes (5 to 7 ms a run) and the last picture of a frame was

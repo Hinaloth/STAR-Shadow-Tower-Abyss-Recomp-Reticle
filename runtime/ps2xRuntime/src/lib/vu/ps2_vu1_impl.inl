@@ -2480,7 +2480,8 @@ struct Vu1NormShadow
     alignas(16) float norm[33][4];
 };
 
-inline Vu1NormShadow vu1NormShadow;
+// (per thread since 2026-11-29: a frame's extra passes run VU1s of their own, runtime/ps2_pass_helpers.h)
+inline thread_local Vu1NormShadow vu1NormShadow;
 // VU0 micro mode runs compiled code too (game thread), with its own shadow: its registers are reloaded from the EE
 // context on every call, so it must never share or reuse VU1's.
 inline Vu1NormShadow vu0NormShadow;
