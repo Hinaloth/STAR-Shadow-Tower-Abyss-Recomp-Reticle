@@ -399,9 +399,41 @@ the camera and every object moved part of the way from the previous frame to thi
     8 ms): 144 pictures a second where it was 72, a frame's work 16 to 29 ms where it was 40, the worker half
     idle; turning there with the pad, uneven hand-overs 3 to 9 of 2200 pictures against 760 on the worker alone.
     A pass takes less time on a helper than on the worker (2 to 4 ms against 4 to 8 in the same views).
-  - Not done: letting a frame's last passes run into the next frame's own run (the worker waits for the helpers
-    now). That would let every pass start just before its picture's turn, and take the mouse's lead from some
-    28 ms to some 12.
+  - **When a pass starts, with the mouse turning the view (the evening of 2026-11-29).** `lateCamera` takes the
+    mouse as it was one lead before a picture's turn, the same lead for all pictures: the longest wait any of them
+    has from its run's start to its turn. Passes started one after the other from the own run's end waited 15 to
+    22 ms. Now a pass starts one lead before its turn and no earlier (`setPassStarts`; earlier only makes the lead
+    longer, later would not show the mouse any later). Two kinds of pictures cannot choose their start, and
+    their waits ARE the lead (`heldMs` in frame_double.cpp): the own run's (it starts when the frame arrives; its
+    turn is the first refresh after the margin, up to a refresh's time later) and the frame's last pass or two,
+    which must be done before the next job comes (the worker waits for the helpers, and the next own run waits
+    for the worker). The margin with the mouse is the own run's time plus 6.5 ms (`STAR_OWN_ROOM_MS`; it was the
+    own run, 1.2 passes and 5 ms, which a controller's frames keep: their pictures are the same whenever drawn,
+    and the roomier timing loses fewer). Measured with a swinging test mouse at 144 Hz: the lead 22.1 ms in the
+    hub where it was 28.1, 19.6 in the cave, 25.7 in the heavy place; pictures not ready for their turn 0 to 2 of
+    4650. (Room 5 ms: lead 18, but 4 to 25 pictures of 4650 late; 8 ms: 21.4 and 2.)
+  - How long a pass's picture takes is measured, not reckoned (`notePictureStart` on the worker, `notePictureReady`
+    on the renderer's thread when the picture's marker has gone through, `pictureTimes`): about 8 ms in the hub
+    with a pass of 6, about 5.5 in the cave. No pass starts later than that, twice the spread and 2 ms before
+    its refresh. Two passes at a time each take a third longer (8 to 10 ms against 6), so they are started one
+    after the other where there is time.
+  - The last pass's limit is counted from when the game handed the job over (`currentJobQueuedNs`), not from when
+    the worker got to it: it starts no later than 95% of a frame's time less 1.2 passes and a millisecond after
+    that. With less room the next job was there first in 11 frames of 400 in the heavy place.
+  - **What is left of the lead** is the own run's wait: its time, the room, and up to a refresh (the frame's
+    arrival does not fall on the screen's refreshes). Getting below that means not showing the own run at all
+    (every picture a pass that starts when it likes): then the last passes of a frame overlap the next frame's
+    own run, which needs the hand-over to the GIF stage ordered by something else than the worker (its own
+    run's packets held until the frame before's last pass is in), and the renderer does a sixth run a frame.
+    Reckoned: a lead of 13 to 15 ms in the hub, 9 to 12 in light places. Not done.
+- **A write to a display register waits for the game's own run only (`gsPrivWriteOwnOnly`, ps2_memory.cpp).** The
+  game sets its display (sceGsPutDispEnv) at the vblank where it swaps buffers, 27 to 33 ms after it handed the
+  frame over. That write waited for the worker to be at rest: a pass not begun by then was given up ("the game
+  waited for the worker" in the flight recorder's W lines), and the game's thread stood for 2 to 6 ms in most
+  frames, until the pass at work was done, before it read its input and built the next frame. The registers are
+  read when the field is taken and the passes are no part of the game's picture, so the write now waits like the
+  reads do. A controller's turn in the cave: 3 and 4 uneven hand-overs of 2200 where the full wait had 9 and 9.
+  `PS2X_GS_WRITE_OWN_ONLY=0`: the full wait.
 - **The game's own run of a frame is the frame's first picture.** It is given a pass's patches before it runs, so a
   frame of five pictures costs five runs over the drawing stream, not six. This was first done for the mouse only;
   with a controller the sixth run did not fit in heavy scenes (5 to 7 ms a run) and the last picture of a frame was
@@ -497,7 +529,8 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer
   is told to show the picture at 16:9 (`aspect`, set from `frame_double.cpp` while jobs with a 3D scene come, 4:3
-  again a third of a second after the last: the title, movies and loading screens are made for 4:3). The picture
+  again a third of a second after the last, and after ten jobs without one: the title, movies and loading screens
+  are made for 4:3; the count keeps a stall of the game from showing one frame at 4:3 in play). The picture
   has as many pixels as before. Only 16:9; other shapes would need the projection's own factor changed
   (`FUN_001294a0`'s arguments).
 - **The view keeps its height.** The game's mode cuts the height by 448 / 360, so with widescreen on the field of
@@ -511,18 +544,34 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
   and what begins in the left half to the left, the rest to the right), so the HUD stays in its corners. Left
   alone: pieces wholly off the screen (drawn into GS memory as textures) and a single piece as wide as the screen.
   `STAR_WIDE_HUD=0`: the 2D as the game sends it (stretched, as on a PS2).
-- **Which batches are the HUD's is told where they are made (`game_fixes.cpp`, `markHudBatch`).** The game draws
+- **Which batches are the HUD's is told where they are made (`game_fixes.cpp`, `batchHook`).** The game draws
   its whole 2D layer in `FUN_00189f40`, which calls a drawer by screen state (the word at gp - 0x7e80: 18 play, 20
-  the pause menu, 21 items, 22 equipment; tables at 0x1f2930 and 0x1f2880). Play's drawer `FUN_0019a8b0` draws the
-  bars and the row of souls or ammunition; the figure comes from `FUN_001b37f0`. While these run, a VIF MARK
-  (0x7D01) goes into the frame's packets in front of each batch the two batch builders (`FUN_0016ef70`,
-  `FUN_00181420`) flush, and the VIF interpreter hands it on for the one VU1 run that follows
-  (`ps2x::vifmark::hudBatch`). "Running" is told by function ENTRIES only (the drawer's, and those of what the
-  game calls next): a guest function can be left half-way and taken up again, so code after a call is no reliable
-  end. A rule by position alone failed twice: the pause menu has pieces in the same corners, and the game's menu
-  flag (0x201eb8) is set for some frames while the HUD is still or again on the screen (it jumped to the middle
-  for a third of a second). `STAR_HUD_LOG=1` prints the state, its drawers and the marked batches' boxes; `2` also
-  every 60th frame's drawing steps in order (`STAR_HUD_WATCH=<hex>,...` adds functions' entries to that).
+  the pause menu, 21 items, 22 equipment; tables at 0x1f2930 and 0x1f2880). Play's drawer `FUN_0019a8b0` draws two
+  things: first the message line (`FUN_0018aca0`: a dialogue's text, a pick-up's; the record at 0x4a0f54), which
+  is NOT the HUD's and stays in the screen's middle, then the HUD's elements (`FUN_0019a920`: the bars, the row of
+  souls or ammunition, the figure, their numbers). While the elements are drawn, a VIF MARK (0x7D01) goes into the
+  frame's packets in front of each batch that `FUN_00181420` flushes, and the VIF interpreter hands it on for the
+  one VU1 run that follows (`ps2x::vifmark::hudBatch`). "Running" is told by function ENTRIES only: a guest
+  function can be left half-way and taken up again, so code after a call is no reliable end. A rule by position
+  alone failed twice: the pause menu has pieces in the same corners, and the game's menu flag (0x201eb8) is set
+  for some frames while the HUD is still or again on the screen (it jumped to the middle for a third of a
+  second). (The first person's arms and weapon and the weapon's picture beside the figure are MODELS, drawn by
+  `FUN_001b37f0` through `FUN_0016ef70`: right in the game's 16:9 mode by themselves.) `STAR_HUD_LOG=1` prints the
+  state, its drawers and the marked batches' boxes; `2` also every 60th frame's drawing steps in order
+  (`STAR_HUD_WATCH=<hex>,...` adds functions' entries to that); `STAR_HUD_MARK=0`: no marks.
+- **The game's 2D lists and its packets (needed for anything put into the frame's packets by hand).** The 2D is
+  collected in two lists and flushed by `FUN_00181420`: quads (0x48c4b0, 0x90 bytes each, how many at gp - 0x7b04;
+  the adders `FUN_00182080` and `FUN_00181680` flush by themselves when the texture changes or 16 are waiting)
+  and text glyphs (0x48db60, 0x20 bytes each, how many at gp - 0x7ab0; queued by `FUN_00188010`, turned into quads
+  with their shadows by `FUN_00187b20`). Packets: `FUN_00154a80(n)` gives n quad words of the piece in the making
+  (0x2f1990 its beginning, 0x2f1994 the place reached, 0 = none open) and `FUN_001549d0` closes the piece: a DMA
+  "next" tag after it, and the layer's last tag (layer + 0x18; the layer is chosen by `FUN_00154700`) pointed at
+  it. The GS register packets (`FUN_001545d0` ... `FUN_001544c0`) take the piece to BEGIN with them: with something
+  open in front of one, the layer's last tag is taken for the open thing's first quad word, and everything put
+  into the layer after that is lost. That is how a dialogue's text and the whole HUD vanished in widescreen: a
+  mark's quad word left open before a batch that turned out empty, and `FUN_00187b20` (a flush, then a register
+  packet) right after it. So a mark is written only when the flush has quads to send, and closed at once, a
+  piece of its own.
 - **Field of view** multiplies the game's value: before the camera's set-up, and again right after the player's
   camera has written its own (`cameraUpdateHook`, which checks that the function ran to its end). It applies to
   every camera of that kind, events included.

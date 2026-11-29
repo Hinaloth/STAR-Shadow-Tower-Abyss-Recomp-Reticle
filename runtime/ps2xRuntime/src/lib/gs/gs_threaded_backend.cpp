@@ -4,6 +4,7 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/gs/gs_shared_present.h"
 #include "runtime/ps2_async_vif.h"
+#include "runtime/ps2_pass_helpers.h"
 #include "ThreadPriority.h"
 #include "ThreadNaming.h"
 
@@ -520,6 +521,16 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
             }
             else
                 m_inner->RawGif(payload, length);
+            // STAR 2026-11-29: a picture's marker (ps2_async_vif.h: kinds 1 and 2) has gone through the renderer:
+            // the picture is ready (runtime/ps2_pass_helpers.h, notePictureReady).
+            if (length == 32u)
+            {
+                uint32_t low = 0u, high = 0u;
+                std::memcpy(&low, payload + 16u, sizeof(low));
+                std::memcpy(&high, payload + 20u, sizeof(high));
+                if (high == ps2x::asyncvif::kFrameDoubleMagic && payload[24] == 0x0Fu && ((low & 0xFFu) == 1u || (low & 0xFFu) == 2u))
+                    ps2x::asyncvif::notePictureReady(low >> 8, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+            }
             m_inner->PresentPoll(); // a picture whose time has come is not kept waiting behind the rest of the chunk
             break;
         case Op::VSync:

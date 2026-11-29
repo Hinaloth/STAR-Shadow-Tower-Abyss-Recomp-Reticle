@@ -37,10 +37,12 @@ namespace ps2x::asyncvif
             uint32_t mxcsr = 0u;
             uint32_t fbrst = 0u;
             uint64_t tag = 0u; // STAR: setJobTag
+            long long queuedNs = 0; // STAR: currentJobQueuedNs
             std::vector<uint8_t> note; // STAR: setJobNoteProvider
         };
         std::atomic<uint64_t> s_jobTag{0u};
         uint64_t s_currentJobTag = 0u; // the worker's
+        long long s_currentJobQueuedNs = 0; // the worker's
         JobNoteProvider s_jobNoteProvider;       // set once, before the game runs
         std::vector<uint8_t> s_currentJobNote;   // the worker's
 
@@ -131,6 +133,7 @@ namespace ps2x::asyncvif
         std::atomic<double> s_ownMs{0.0}, s_passMs{0.0}; // frameDoubleTimes
         std::atomic<uint64_t> s_passFrames{0}, s_passFramesCut{0}; // frameDoubleLoss
         std::atomic<bool> s_cancelPasses{false};          // the game waits for the worker (sync): no more extra passes
+        std::atomic<long long> s_jobStartNs{0};           // when the worker took the job it is at (a diagnostic's)
 
         // ---- STAR 2026-11-29: a frame's passes side by side (runtime/ps2_pass_helpers.h) ----
         struct PassHelperThread
@@ -161,7 +164,16 @@ namespace ps2x::asyncvif
         thread_local uint64_t t_runSerial = 0u;       // passRunSerial
         bool s_sideBySide = false;                    // the worker's (setPassesSideBySide)
         double s_sideSpacingMs = 0.0;
+        std::vector<long long> s_passStarts;          // the worker's (setPassStarts)
         std::atomic<double> s_batchMs{0.0};
+        // notePictureStart / notePictureReady / pictureTimes: the last pictures of helper passes, by id
+        struct PictureTime
+        {
+            uint32_t id = 0;
+            long long start = 0, ready = 0;
+        };
+        std::mutex s_pictureTimeMutex;
+        PictureTime s_pictureTimes[128];
 
         // A chunk made on another thread goes to the GIF stage after everything the worker has handed over so far.
         void appendGif(GifStage &stage, GifChunk &chunk)
@@ -378,6 +390,7 @@ namespace ps2x::asyncvif
                 }
                 worker.idleCv.notify_all();
                 const Clock::time_point jobStart = Clock::now();
+                s_jobStartNs.store(std::chrono::duration_cast<std::chrono::nanoseconds>(jobStart.time_since_epoch()).count(), std::memory_order_relaxed);
                 traceEvent('S');
                 _mm_setcsr(job.mxcsr);
                 t_fbrst = job.fbrst;
@@ -461,8 +474,10 @@ namespace ps2x::asyncvif
                 plan.own.patches.clear();
                 plan.beforeOwn = nullptr;
                 s_currentJobTag = job.tag;
+                s_currentJobQueuedNs = job.queuedNs;
                 s_currentJobNote = std::move(job.note);
                 s_sideBySide = false;
+                s_passStarts.clear();
                 const bool haveHelpers = s_helperCount.load(std::memory_order_acquire) > 0;
                 if (haveHelpers)
                     t_runSerial = s_runSerial.fetch_add(1u, std::memory_order_relaxed) + 1u; // (passRunSerial: the run before this one in the GIF's order may have been a helper's)
@@ -582,7 +597,7 @@ namespace ps2x::asyncvif
                         if (blank.item < work.size() && static_cast<size_t>(blank.offset) + blank.size <= work[blank.item].data.size())
                             std::memset(work[blank.item].data.data() + blank.offset, 0, blank.size);
                     marker(3u, 0u);
-                    char info[96];
+                    char info[128];
                     std::snprintf(info, sizeof(info), "vif at own start %08x, after it %08x; %zu passes planned", vifAtOwnStart,
                                   vifDigest(memory.vif1_regs), plan.passes.size());
                     s_passInfo = info;
@@ -656,14 +671,21 @@ namespace ps2x::asyncvif
                                 }
                             };
                             // Pass j goes to helper j (modulo their number: then when that helper's pass before is
-                            // handed on), no earlier than j spacings after the first. Each pass's packets are handed
-                            // on when it is done and every pass before it has been, then its pictures' markers.
+                            // handed on), at the time the frame doubler gave it (setPassStarts), else no earlier than
+                            // j spacings after the first. Each pass's packets are handed on when it is done and
+                            // every pass before it has been, then its pictures' markers.
                             const auto spacing = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(std::clamp(s_sideSpacingMs, 0.0, 40.0)));
+                            const auto dueOf = [&](size_t index) -> Clock::time_point
+                            {
+                                if (index < s_passStarts.size() && s_passStarts[index] != 0)
+                                    return std::max(b0, Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(s_passStarts[index]))));
+                                return b0 + spacing * static_cast<int>(index);
+                            };
                             size_t wanted = plan.passes.size(), started = 0, handed = 0;
                             while (handed < wanted)
                             {
                                 const auto now = Clock::now();
-                                const auto due = b0 + spacing * static_cast<int>(started);
+                                const auto due = dueOf(started);
                                 if (started < wanted && now >= due && started - handed < s_helpers.size())
                                 {
                                     bool next;
@@ -698,6 +720,12 @@ namespace ps2x::asyncvif
                                         helper.task = true;
                                     }
                                     helper.cv.notify_all();
+                                    for (const uint32_t id : plan.passes[started].ids)
+                                        notePictureStart(id, std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
+                                    std::snprintf(info, sizeof(info), "; pass %zu at +%.1f (%.1f late)", started,
+                                                  std::chrono::duration<double, std::milli>(now - b0).count(),
+                                                  std::chrono::duration<double, std::milli>(now - due).count());
+                                    s_passInfo += info;
                                     ++started;
                                     continue;
                                 }
@@ -727,6 +755,9 @@ namespace ps2x::asyncvif
                                     for (size_t i = 0; i < pass.ids.size(); ++i)
                                         marker(i == 0 ? 1u : 2u, pass.ids[i]);
                                     publishGif(worker.gif);
+                                    std::snprintf(info, sizeof(info), "; %zu took %.1f, on at +%.1f", handed, helper.ms,
+                                                  std::chrono::duration<double, std::milli>(Clock::now() - b0).count());
+                                    s_passInfo += info;
                                     ++handed;
                                     ++passesRun;
                                     passMs += helper.ms;
@@ -967,6 +998,16 @@ namespace ps2x::asyncvif
         s_sideSpacingMs = spacingMs;
     }
 
+    long long currentJobQueuedNs()
+    {
+        return s_currentJobQueuedNs;
+    }
+
+    void setPassStarts(const long long *startNs, size_t count)
+    {
+        s_passStarts.assign(startNs, startNs + count);
+    }
+
     uint64_t passRunSerial()
     {
         return t_runSerial;
@@ -975,6 +1016,31 @@ namespace ps2x::asyncvif
     void passBatchTime(double &batchMs)
     {
         batchMs = s_batchMs.load(std::memory_order_relaxed);
+    }
+
+    void notePictureStart(uint32_t id, long long startNs)
+    {
+        std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
+        s_pictureTimes[id & 127u] = {id, startNs, 0};
+    }
+
+    void notePictureReady(uint32_t id, long long readyNs)
+    {
+        std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
+        PictureTime &entry = s_pictureTimes[id & 127u];
+        if (entry.id == id && entry.start != 0 && entry.ready == 0)
+            entry.ready = readyNs;
+    }
+
+    bool pictureTimes(uint32_t id, long long &startNs, long long &readyNs)
+    {
+        std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
+        const PictureTime &entry = s_pictureTimes[id & 127u];
+        if (entry.id != id || entry.start == 0 || entry.ready == 0)
+            return false;
+        startNs = entry.start;
+        readyNs = entry.ready;
+        return true;
     }
 
     void setDefaultEnabled(bool value)
@@ -1165,6 +1231,7 @@ namespace ps2x::asyncvif
         }
         traceEvent('K', static_cast<uint32_t>(job.items.size()));
         const auto handStart = std::chrono::steady_clock::now();
+        job.queuedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(handStart.time_since_epoch()).count();
         {
             std::unique_lock<std::mutex> lock(worker->mutex);
             worker->idleCv.wait(lock, [&]
@@ -1466,10 +1533,11 @@ namespace ps2x::asyncvif
             static const bool siteLog = std::getenv("PS2X_VBLANK_WAIT_LOG") != nullptr;
             static std::atomic<int> siteShown{0};
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count();
-            if (siteLog && ms > 3.0 && siteShown.fetch_add(1) < 30)
+            if (siteLog && (ms > 3.0 || sawBackground) && siteShown.fetch_add(1) < 60)
             {
-                std::fprintf(stderr, "[fd] sync from ps2_memory.cpp line %d waited %.2f ms (extra passes at its start: %d)%c", t_syncSite, ms,
-                             sawBackground ? 1 : 0, 10);
+                std::fprintf(stderr, "[fd] sync from ps2_memory.cpp line %d waited %.2f ms (extra passes at its start: %d), begun %.1f ms after the job's start%c", t_syncSite, ms,
+                             sawBackground ? 1 : 0,
+                             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(diagStart.time_since_epoch()).count() - s_jobStartNs.load(std::memory_order_relaxed)) / 1e6, 10);
                 std::fflush(stderr);
             }
         }

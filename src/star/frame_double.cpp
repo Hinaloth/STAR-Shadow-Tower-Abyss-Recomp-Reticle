@@ -657,6 +657,30 @@ namespace star
             bool planOwnIsPicture = false;
             int planHelpers = 0;
             int strideTight = 0;            // frames in a row that wanted fewer pictures
+            // Room in a pass's timing beyond what the last ones took: a sleep that ends late, the hand-over of the
+            // finished picture a millisecond after its refresh on the other side (STAR_PASS_CUSHION_MS).
+            double cushionMs = 2.0;
+            // On the helpers, from the own run's end to the frame's first refresh: the renderer's work on the own run's
+            // packets, a run longer than the last ones; and the first pass, which cannot start before the own run's
+            // end, has its picture due a refresh after that. Every millisecond here is one on the mouse's lead.
+            // Measured with the swinging test mouse, pictures not ready for their turn of 4640 (32 s) and the lead:
+            // 5 ms: 4 to 25 and 18 ms; 6.5: 13 and 19.8; 8: 2 and 21.4 (one after the other from the own run's end, as
+            // before: none and 27.7). STAR_OWN_ROOM_MS.
+            double ownRoomMs = 6.5;
+            bool lastLive = false;          // the last frame with a scene had its cameras from the mouse (live look)
+            // What the pictures of the last passes took from the pass's start to being ready in the renderer
+            // (ps2x::asyncvif::pictureTimes): the usual time and how far single ones lie from it, running averages.
+            struct Sent
+            {
+                uint32_t id;
+                uint64_t frame;
+            };
+            std::deque<Sent> sent;
+            double needMs = 0.0, needOffMs = 0.0;
+            // The longest wait from a run's start to its picture's turn among the pictures that cannot choose their
+            // start: the own run's (it starts when the frame arrives) and the passes held to this frame's time. It
+            // rises quickly and falls slowly, like the mouse's lead that follows it.
+            double heldMs = 0.0;
             bool screenKnown = false;       // Windows gave the screen's refresh timing
             int holdTold = -1;              // the hold last given to the renderer (fd_hold)
             PS2Runtime *runtime = nullptr;
@@ -828,13 +852,18 @@ namespace star
                 // STAR 2026-11-29: widescreen. The game draws its 16:9 mode into the same 640x448 picture (game_fixes.cpp,
                 // screenModeHook), so the renderer is told to show the picture at 16:9: while 3D scenes come, and at 4:3
                 // again a third of a second after the last (the title, movies and loading screens are made for 4:3).
+                // And only after ten jobs without a scene in a row: when the game itself stood still for that third of
+                // a second (seen in a test whose picture dump held it up), the first job after it, one without a
+                // scene, showed one frame at 4:3 in the middle of play.
                 static int told = -1;
                 static long long lastScene = 0;
+                static int without = 0;
                 const long long now = nowNs();
                 const bool has = !scene.view.empty() && !scene.projected.empty();
                 if (has)
                     lastScene = now;
-                const int want = live().wideScreen.load(std::memory_order_relaxed) && lastScene != 0 && now - lastScene < 333000000ll ? 1 : 0;
+                without = has ? 0 : without + 1;
+                const int want = live().wideScreen.load(std::memory_order_relaxed) && lastScene != 0 && (now - lastScene < 333000000ll || without < 10) ? 1 : 0;
                 if (want != told)
                 {
                     told = want;
@@ -974,9 +1003,14 @@ namespace star
                 while (wanted < 16 && (passes(wanted) > s.maxPerFrame || !(fits(wanted, s.workShare) || sideFits(wanted))))
                     ++wanted;
                 // The first picture's turn comes when the game's own run and one pass are done, with some room.
-                // (Side by side a pass's packets reach the renderer only when the pass is done: a little more.)
+                // (On the helpers with the mouse turning the view, where the wait to that turn is delay on the mouse:
+                // the first picture is the own run's and every pass has a time of its own to start at, so the own
+                // run and its room. Without the mouse the pictures are the same whenever they are drawn, and the
+                // roomier timing loses fewer of them: with the short one a controller's turn had 5 and 11 uneven
+                // hand-overs of 2200 where it had 0 and 3 to 9. STAR_PASS_EARLY=1, a test: the roomy timing always.)
+                static const bool early = [] { const char *v = std::getenv("STAR_PASS_EARLY"); return v && *v == '1'; }();
                 if (!s.marginFixed)
-                    s.marginNs = static_cast<long long>(std::clamp(ownMs + passMs * (s.side ? 1.2 : 1.0) + (s.side ? 5.0 : 3.0), 5.0, 25.0) * 1e6);
+                    s.marginNs = static_cast<long long>(std::clamp(s.side ? (early || !s.lastLive ? ownMs + passMs * 1.2 + 5.0 : ownMs + s.ownRoomMs) : ownMs + passMs + 3.0, 5.0, 25.0) * 1e6);
                 if (s.stride == 0)
                     s.stride = wanted;
                 else if (wanted > s.stride)
@@ -1159,8 +1193,8 @@ namespace star
                             s.framePeriod / 1e6, 1, stride, static_cast<unsigned long long>(s.resyncs));
                 double ownMs = 0.0, passMs = 0.0;
                 ps2x::asyncvif::frameDoubleTimes(ownMs, passMs);
-                std::printf("[smooth] pictures a second %.1f; the game's own run of a frame %.2f ms, a pass %.2f ms\n",
-                            1e9 / static_cast<double>(period) / stride, ownMs, passMs);
+                std::printf("[smooth] pictures a second %.1f; the game's own run of a frame %.2f ms, a pass %.2f ms; a pass's picture ready %.2f ms after the pass's start (+- %.2f), the longest wait of a held picture %.1f ms\n",
+                            1e9 / static_cast<double>(period) / stride, ownMs, passMs, s.needMs, s.needOffMs, s.heldMs);
                 std::fflush(stdout);
             }
             if (slots.empty())
@@ -1322,6 +1356,7 @@ namespace star
                         record += text;
                     }
                 }
+                s.lastLive = liveLook;
                 if (late.frameGapMs > 0.0 && !late.fixedLead)
                 {
                     // the lead follows the longest wait of the frame before: up quickly, down slowly
@@ -1834,6 +1869,7 @@ namespace star
             const bool cameraPatched = cameraMoved || liveLook;
             const size_t cameraPatches = cameraPatched ? scene.view.size() + scene.projected.size() * 2u : 0u;
             plan.passes.reserve(slots.size());
+            std::vector<long long> passAt; // the refresh each of the plan's passes is for
             late.passes.clear();
             late.originals.clear();
             if (liveLook)
@@ -1981,6 +2017,75 @@ namespace star
                     continue;
                 }
                 plan.passes.push_back(std::move(pass));
+                passAt.push_back(slot.at);
+            }
+            // STAR 2026-11-29: with the mouse turning the view, a pass on the helpers does not start before it is of
+            // use. lateCamera takes the mouse as it was one lead before the picture's turn, the same lead for all of
+            // a frame's pictures: the longest wait any of them has from its run's start to its turn. Two kinds of
+            // pictures cannot choose their start: the own run's (the frame's first: it starts when the frame arrives,
+            // and its turn is the first refresh after the margin, up to a refresh's time later) and the frame's last
+            // pass or two, which must be done within this frame's time (the worker waits for them, and the next
+            // frame's own run waits for the worker). Their waits set the lead (`heldMs`). Every other pass starts
+            // that long before its turn: earlier would only make the lead longer (started one after the other from
+            // the own run's end, the waits were 15 to 22 ms and the lead 28), later would not show the mouse any
+            // later, and would only leave the picture less time to be ready.
+            // No pass starts later than its picture needs, though: from a pass's start to its picture being ready
+            // in the renderer (the pass on its helper, the hand-overs, the renderer's own work on its packets) is
+            // measured on the passes of the frames before, the usual time and how far single ones lie from it.
+            static const bool early = [] { const char *v = std::getenv("STAR_PASS_EARLY"); return v && *v == '1'; }();
+            while (!s.sent.empty() && s.sent.front().frame + 2u <= s.frames)
+            {
+                long long began = 0, ready = 0;
+                if (ps2x::asyncvif::pictureTimes(s.sent.front().id, began, ready))
+                {
+                    const double took = static_cast<double>(ready - began) / 1e6;
+                    if (took > 0.0 && took < 60.0) // (a stall is not the work's time)
+                    {
+                        if (s.needMs <= 0.0)
+                            s.needMs = took;
+                        s.needOffMs += 0.05 * (std::fabs(took - s.needMs) - s.needOffMs);
+                        s.needMs += 0.05 * (took - s.needMs);
+                    }
+                }
+                s.sent.pop_front();
+            }
+            if (liveLook && s.side && !early && !plan.passes.empty() && passAt.size() == plan.passes.size())
+            {
+                const double passMs = s.planPassMs;
+                const double needMs = s.needMs > 0.0 ? s.needMs + 2.0 * s.needOffMs : 2.4 * passMs; // (not measured yet: a guess)
+                const long long closest = static_cast<long long>(1.2 * passMs / std::max(1, s.planHelpers) * 1e6);
+                // The frame's last pass is to be done before the next job comes: a frame's time after this one was
+                // handed over by the game (the worker may have got to it later), less some room, because the game's
+                // thread does not hand its frames over at an even pace (measured in the heavy place with the last
+                // pass ending at 97% of the frame's time counted from "now": the next job was there first in 11
+                // frames of 400, and the pass was given up).
+                const long long queued = ps2x::asyncvif::currentJobQueuedNs();
+                const long long arrived = queued != 0 && queued < now && now - queued < 20000000ll ? queued : now;
+                const long long last = arrived + static_cast<long long>((s.planFrameMs * 0.95 - 1.2 * passMs - 1.0) * 1e6);
+                // this frame's pictures that cannot choose their start
+                double held = late.ownFirst && !slots.empty() ? static_cast<double>(slots.front().at - now) / 1e6 : 0.0;
+                for (size_t j = 0; j < passAt.size(); ++j)
+                    held = std::max(held, static_cast<double>(passAt[j] - (last - static_cast<long long>(passAt.size() - 1u - j) * closest)) / 1e6);
+                s.heldMs += (held > s.heldMs ? 0.3 : 0.02) * (held - s.heldMs);
+                // A pass starts: one lead before its turn; no two at a time where there is time for one after the other
+                // (two side by side each take a third longer: measured in the hub, 8 to 10 ms against 6, and the
+                // frame's second picture came late when its turn was early); but in time for its own picture, and
+                // within the frame's time.
+                const long long lead = static_cast<long long>(s.heldMs * 1e6), need = static_cast<long long>((needMs + s.cushionMs) * 1e6);
+                const long long one = static_cast<long long>(passMs * 1e6);
+                long long after = now + static_cast<long long>((s.planOwnMs + 0.5) * 1e6); // the own run's end, about
+                std::vector<long long> starts(passAt.size());
+                for (size_t j = 0; j < starts.size(); ++j)
+                {
+                    const long long latest = last - static_cast<long long>(starts.size() - 1u - j) * closest;
+                    const long long wanted = std::min(std::max(passAt[j] - lead, after), passAt[j] - need);
+                    starts[j] = std::min(wanted, latest);
+                    after = starts[j] + one;
+                    // (measured only where a pass has its own time: two that start together wait for each other in the renderer)
+                    if (wanted <= latest && (j == 0 || starts[j] - starts[j - 1u] >= one) && !plan.passes[j].ids.empty())
+                        s.sent.push_back({plan.passes[j].ids[0], s.frames});
+                }
+                ps2x::asyncvif::setPassStarts(starts.data(), starts.size());
             }
         }
     }
@@ -1999,6 +2104,10 @@ namespace star
         s.runtime = &runtime;
         if (const char *log = std::getenv("STAR_60FPS_LOG"); log && *log == '1')
             s.log = true;
+        if (const char *room = std::getenv("STAR_OWN_ROOM_MS"); room && *room)
+            s.ownRoomMs = std::clamp(std::atof(room), 0.0, 20.0);
+        if (const char *cushion = std::getenv("STAR_PASS_CUSHION_MS"); cushion && *cushion)
+            s.cushionMs = std::clamp(std::atof(cushion), 0.0, 20.0);
         if (const char *margin = std::getenv("STAR_SMOOTH_MARGIN_MS"); margin && *margin)
         {
             s.marginNs = static_cast<long long>(std::atof(margin) * 1e6);

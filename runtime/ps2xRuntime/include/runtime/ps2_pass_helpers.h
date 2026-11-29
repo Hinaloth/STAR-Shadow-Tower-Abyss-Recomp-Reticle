@@ -42,6 +42,18 @@ namespace ps2x::asyncvif
     // (FramePlan::beforePass is called when it starts), so the spacing should be no shorter than it has to be.
     void setPassesSideBySide(bool on, double spacingMs);
 
+    // And, after that (the same thread, the same job): when each of the job's passes is to start, in the plan's
+    // order (steady clock, nanoseconds; 0 or none: a spacing after the one before, as above). A pass whose camera is
+    // set at the last moment (FramePlan::beforePass: the mouse) should start as late as still leaves it done for its
+    // picture's turn: every millisecond it waits after its start is a millisecond of delay on the mouse. No pass
+    // starts before the game's own run is done, whatever its time says.
+    void setPassStarts(const long long *startNs, size_t count);
+
+    // The frame doubler, while it plans a job: when the game's thread handed the job over (steady clock, nanoseconds).
+    // Earlier than "now" when the worker was still at the frame before; the next job comes a frame's time after
+    // this, not after the moment the worker got to it.
+    long long currentJobQueuedNs();
+
     // A number that changes whenever a new run over a frame's stream begins on the calling thread while helpers are
     // set up (0 for ever without them). For what a game layer remembers about "what the GS was told last" along a
     // stream (star/shadow_volumes.cpp): with helpers each run's packets must stand on their own, because the run
@@ -52,6 +64,14 @@ namespace ps2x::asyncvif
     // frame's passes took together from the first one's start to the last one's end when they ran side by side (0
     // until measured).
     void passBatchTime(double &batchMs);
+
+    // What a picture of a helper pass took, from the pass's start on its helper to the picture being ready in the
+    // renderer (its marker gone through the renderer's thread: the pass itself, the hand-overs, the renderer's work
+    // on its packets, which in a wide view is more than the pass). The worker notes the start, the renderer's thread
+    // the end; the frame doubler asks a frame or two later and times the next passes by it. false: not known (yet).
+    void notePictureStart(uint32_t id, long long startNs);
+    void notePictureReady(uint32_t id, long long readyNs);
+    bool pictureTimes(uint32_t id, long long &startNs, long long &readyNs);
 }
 
 // A PS2Memory that holds only a VIF1's and a VU1's state (ps2_memory.cpp). Never deleted.

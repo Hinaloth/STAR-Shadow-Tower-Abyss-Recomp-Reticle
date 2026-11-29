@@ -109,6 +109,20 @@ namespace
         return !relaxed || (regOff != 0x1000u && regOff != 0x1010u && regOff != 0x1080u);
     }
 
+    // STAR 2026-11-29: a write to a display register (PMODE .. BGCOLOR: the game's sceGsPutDispEnv, at the vblank where
+    // it swaps its buffers) waits for the game's own run of the frame only, not for extra passes over it
+    // (ps2_async_vif.h, setFrameDoubler). The registers are read when the field is taken, and what the passes send
+    // is no part of the game's picture: nothing of theirs has to come before the write. The full wait stopped
+    // the passes at that vblank, 27 to 33 ms after the frame's arrival (a pass not begun by then was given up: the
+    // "the game waited for the worker" of the flight recorder), and held the game's thread until the pass at work was
+    // done: 2 to 6 ms in most frames, before the game read its input and built its next frame.
+    // PS2X_GS_WRITE_OWN_ONLY=0: the full wait, as before.
+    bool gsPrivWriteOwnOnly(uint32_t regOff)
+    {
+        static const bool on = [] { const char *v = std::getenv("PS2X_GS_WRITE_OWN_ONLY"); return !(v && *v == '0'); }();
+        return on && regOff < 0x1000u;
+    }
+
     // PS2X_GS_PRIV_WRITE_LOG=<seconds>:<lines> (STAR 2026-11-24, a diagnostic): from <seconds> after the start, <lines>
     // of the game's writes to the display registers (PMODE..BGCOLOR; +4 = the high half of a 32-bit write) with the
     // time since the last vblank: when and how the game swaps its display buffer.
@@ -1724,7 +1738,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
         uint32_t off = address & 7;
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (gsPrivWriteNeedsSync(regOff))
-            ps2x::asyncvif::syncAt(*this, __LINE__);
+            ps2x::asyncvif::syncAt(*this, __LINE__, gsPrivWriteOwnOnly(regOff));
         if (regOff == kGsCsrRegOffset)
         {
             // CSR: bits 0..1 of the low dword are write-one-to-clear status bits.
@@ -1806,7 +1820,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
             }
         }
         if (gsPrivWriteNeedsSync(regOff))
-            ps2x::asyncvif::syncAt(*this, __LINE__);
+            ps2x::asyncvif::syncAt(*this, __LINE__, gsPrivWriteOwnOnly(regOff));
         if (regOff == kGsCsrRegOffset)
         {
             // CSR: bits 0..1 are write-one-to-clear status bits. Done as a single
