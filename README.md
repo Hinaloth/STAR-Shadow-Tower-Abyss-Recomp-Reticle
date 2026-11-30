@@ -16,7 +16,7 @@ or Sony.
 - **Unlocked framerate:** in-between pictures for the camera and everything that moves, up to your screen's
   refresh rate. The game's logic still runs at its own 30 frames a second.
 - **Widescreen (16:9):** more of the scene at the sides, with the HUD in its corners and menus and text in their
-  own shape. A field-of-view slider is under Experimental.
+  own shape. A field-of-view slider, in degrees, is under Gameplay.
 - **Reduced input lag:** about 45 ms less delay between pressing a button and seeing it happen.
 - **True analog aiming** with the right stick.
 - **Mouse and keyboard play** with rebindable controls and low-delay mouse look (experimental: the game was never
@@ -33,7 +33,7 @@ Presets:
 |---|---|
 | Original | As it was on the PlayStation 2 |
 | Remastered | The original, sharper and smoother, with reduced input lag and analog aiming |
-| STAR | Remastered, plus the shadow fixes and mouse and keyboard play |
+| STAR | Remastered, plus PC controls (mouse and keyboard) and true widescreen support |
 
 ## What you need
 
@@ -82,8 +82,9 @@ new folder and copy `memcards`, `states` and `STAR settings.ini` from the old fo
   prepared. Later runs are smooth.
 - Menus and movies stay at the game's own framerate; only 3D scenes get in-between pictures.
 - On a second monitor with a different refresh rate than the main one, motion can be uneven.
-- The game's own creature self-shadows are faulty. The STAR preset hides them.
-- Widescreen is 16:9 only. Menus, shops and text stay in the middle of the screen in their 4:3 layout.
+- The game's own creature self-shadows are faulty. The Remastered and STAR presets hide them.
+- Widescreen is 16:9 only. Menus, shops and text stay in the middle of the screen in their 4:3 layout, and the
+  opening movie stays a 4:3 film.
 
 More, with the reasons, in [docs/TECHNICAL_NOTES.md](docs/TECHNICAL_NOTES.md) (sections 6 and 7).
 

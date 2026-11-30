@@ -42,8 +42,11 @@ namespace star
         std::atomic<int> recordKeep{5};          // how many F1 catches are kept (0 = all); record_keep
         std::atomic<bool> debugMenu{false};      // the F2 menu's Debug page (debug_menu): read at start-up, kept for the next
         std::atomic<bool> wideScreen{false};    // the game's own 16:9 screen mode, shown at 16:9 (game_fixes.cpp)
-        std::atomic<int> fovPercent{100};       // the field of view in play, percent of the game's own (75 degrees)
+        std::atomic<int> fovDegrees{75};        // the field of view in play, degrees across a 4:3 screen (75 = the game's own)
         std::atomic<bool> wideNow{false};       // told by frame_double.cpp: the job in hand is shown at 16:9 (wide_hud.cpp)
+        // The game's 2D screen state, told by game_fixes.cpp every frame (4 = the opening movie, 6 = the title, 18 = play,
+        // 39 = loading; -1 until the game draws)
+        std::atomic<int> screenState{-1};
         // For finding faults, not kept in the settings file:
         std::atomic<bool> moveObjects{true};    // in-between pictures move objects, not only the camera
         std::atomic<int> pictureEvery{0};       // 0 = chosen by the program, n = a picture for every n-th screen refresh

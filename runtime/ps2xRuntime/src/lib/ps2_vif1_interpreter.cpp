@@ -74,16 +74,17 @@ static bool vifOwnerLabelsOn()
 }
 // (per thread since 2026-11-29: a frame's extra passes run on threads of their own, runtime/ps2_pass_helpers.h)
 static thread_local uint32_t s_vifOwnerPending = 0xFFFFFFFFu;
-// STAR 2026-11-29: a second kind of MARK from the game layer (game_fixes.cpp, hudBatchHook): 0x7D01 in front of a 2D
-// batch says that the VU1 program run that follows draws a piece of the HUD. It holds for that one run: star's PATH1
-// filter (wide_hud.cpp) asks with ps2x::vifmark::hudBatch() while the run's packets pass. Per thread: the thread that
-// executes the stream is the one whose VU1 kicks.
-static thread_local bool t_vifHudPending = false, t_vifHudNow = false;
+// STAR 2026-11-29: a second kind of MARK from the game layer (game_fixes.cpp, batchHook): 0x7D00 + a kind in front of
+// a 2D batch says what the VU1 program run that follows draws (1: a piece of the HUD; 2: a piece of a screen's
+// backdrop picture; 0 takes a mark back). It holds for that one run: star's PATH1 filter (wide_hud.cpp) asks with
+// ps2x::vifmark::batchKind() while the run's packets pass. Per thread: the thread that executes the stream is the
+// one whose VU1 kicks.
+static thread_local uint32_t t_vifBatchPending = 0u, t_vifBatchNow = 0u;
 namespace ps2x::vifmark
 {
-    constexpr uint32_t kHudBatch = 0x7D01u;
-    constexpr uint32_t kNoHudBatch = 0x7D00u; // takes a mark back that no program run has used (an empty batch)
-    bool hudBatch() { return t_vifHudNow; }
+    constexpr uint32_t kBatchKindFirst = 0x7D00u, kBatchKindLast = 0x7D0Fu;
+    bool hudBatch() { return t_vifBatchNow == 1u; }
+    uint32_t batchKind() { return t_vifBatchNow; }
 }
 static thread_local uint32_t s_vifOwnerCurrent = 0u;
 namespace ps2x::vifmark
@@ -97,7 +98,7 @@ namespace ps2x::vifmark
     {
         s_vifOwnerPending = pending;
         s_vifOwnerCurrent = current;
-        t_vifHudPending = t_vifHudNow = false;
+        t_vifBatchPending = t_vifBatchNow = 0u;
     }
 }
 
@@ -680,9 +681,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         {
             vif1_regs.mark = imm;
             vif1_regs.stat |= (1u << 6); // MRK
-            if (imm == ps2x::vifmark::kHudBatch || imm == ps2x::vifmark::kNoHudBatch)
+            if (imm >= ps2x::vifmark::kBatchKindFirst && imm <= ps2x::vifmark::kBatchKindLast)
             {
-                t_vifHudPending = imm == ps2x::vifmark::kHudBatch; // STAR: the next program run is a HUD batch (not an owner label)
+                t_vifBatchPending = imm - ps2x::vifmark::kBatchKindFirst; // STAR: what the next program run draws (not an owner label)
                 continue;
             }
             if (vifOwnerLabelsOn())
@@ -731,11 +732,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 }
             }
 
-            t_vifHudNow = t_vifHudPending; // STAR: the mark holds for this one run
-            t_vifHudPending = false;
+            t_vifBatchNow = t_vifBatchPending; // STAR: the mark holds for this one run
+            t_vifBatchPending = 0u;
             if (m_vu1MscalCallback)
                 m_vu1MscalCallback(startPC, runTop, runItop);
-            t_vifHudNow = false;
+            t_vifBatchNow = 0u;
             continue;
         }
         else if (opcode == VIF_MSCNT)

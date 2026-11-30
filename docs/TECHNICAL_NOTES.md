@@ -522,17 +522,30 @@ features, so a list only helps cards with the same features. `PS2X_GS_WARMUP=0` 
 
 `options.cpp` holds every setting once: its name in the file, where it shows, wording, choices, default, and what
 each preset sets. Add a setting there and both the launcher and the F2 menu can show it. The default of every
-setting is the STAR preset's value, so a fresh install starts on that preset. The program applies the table's
-default to any setting missing from the file (`loadSettings` in `main.cpp`).
+setting is the STAR preset's value, so a fresh install starts on that preset. The program and the launcher read
+the file the same way (`options::withFallbacks`): the file's lines; the table's default for a setting without a
+line; and for a file from before 0.9.2 that names a preset, that preset as it is now (see "Presets" below).
 
-### Widescreen and field of view (`widescreen`, `fov`; a trial since 2026-11-29)
+### Widescreen and field of view (`widescreen`, `fov`; since 0.9.2)
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer
-  is told to show the picture at 16:9 (`aspect`, set from `frame_double.cpp` while jobs with a 3D scene come, 4:3
-  again a third of a second after the last, and after ten jobs without one: the title, movies and loading screens
-  are made for 4:3; the count keeps a stall of the game from showing one frame at 4:3 in play). The picture
-  has as many pixels as before. Only 16:9; other shapes would need the projection's own factor changed
-  (`FUN_001294a0`'s arguments).
+  is told to show the picture at 16:9 (`aspect`). It is told once a frame where the game draws its 2D layer
+  (`stepHook` at `FUN_00189f40`, game_fixes.cpp), for every screen but the opening movie: the game's 2D screen state
+  4, its only movie file, a 4:3 film (the movie sends no drawing jobs, so the frame doubler cannot be the one to
+  tell). The picture has as many pixels as before. Only 16:9; other shapes would need the projection's own factor
+  changed (`FUN_001294a0`'s arguments).
+- **The 2D screen states** (the word at gp - 0x7e80): 1 and 3 the logos, 4 the opening movie, 5 and 6 the title,
+  9 the memory card check, 11 the load list, 13 the options, 18 play, 20 to 22 the pause menu's pages, 39 loading.
+  Two tables of routines by state: 0x1f2930 (a first drawer: the title's picture for 5 and 6, `FUN_001dce70`; the
+  same under the title's menus for 9, 11, 13, `FUN_0018e980`; none in play) and 0x1f2880 (the state's own drawer).
+- **The title's picture fills the wide screen.** It is a layout of sprites: a backdrop of two pieces side by side
+  (512 and 128 wide, each the screen's height), the logo, the menu. The game's side marks the batches of that first
+  drawer as "backdrop" (kind 2 of the batch marks below), and `wide_hud.cpp` leaves the x of full-height quads as
+  it is, which spreads them over the whole width, and makes them a third taller about the screen's middle: the
+  picture keeps its shape and loses an eighth at the top and at the bottom. Everything on it stays in the middle
+  like a menu. `STAR_WIDE_BACKDROP=stretch`: a third wider instead; `=off`: the picture in the middle.
+- **The loading screen** (state 39, `FUN_0018e270`: the face and NOW LOADING on black) is marked like the HUD, so
+  its pieces stand at the wide screen's right edge.
 - **The view keeps its height.** The game's mode cuts the height by 448 / 360, so with widescreen on the field of
   view is widened until the height is the same again (75 degrees become 87.4, `scaleFov`): more at the sides,
   nothing lost above and below. This costs what a 116% field of view costs.
@@ -547,8 +560,10 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
 - **The 2D still ends at the game's screen edges (`cutQuad`).** The menus park pieces beside the screen and slide
   plates in from there; brought towards the middle, what lay beyond the 4:3 edge stood in the free space at the
   sides (a plate's far end, a stray scroll bar). For everything but the HUD's batches, each quad (four vertices of
-  the strip) that lies wholly beside the screen stays where it is, and one that crosses an edge is cut there, its
-  texture's place (UV or ST, the qword in front of each vertex) cut with it. `STAR_WIDE_QUAD_LOG=1` lists the
+  the strip) that lies wholly beside the screen stays where it is, and one that lies mostly beyond an edge (a thing
+  parked there with a corner showing) is cut at the edge, its texture's place (UV or ST, the qword in front of
+  each vertex) cut with it. A plate that only reaches over the edge with its end keeps the end: cut off, it
+  showed a straight edge in the middle of the picture (the title's NEW GAME). `STAR_WIDE_QUAD_LOG=1` lists the
   batches that reach beyond the right edge.
 - **The game's own SCREEN RATIO option and the setting are one switch (`optionsApplyHook`, game_fixes.cpp).** The
   game's options are a block of 16 bytes (the pointer at 0x201e10; +2 = the ratio: 0 = 4:3, 1 = 16:9, 2 =
@@ -570,7 +585,8 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
   is NOT the HUD's and stays in the screen's middle, then the HUD's elements (`FUN_0019a920`: the bars, the row of
   souls or ammunition, the figure, their numbers). While the elements are drawn, a VIF MARK (0x7D01) goes into the
   frame's packets in front of each batch that `FUN_00181420` flushes, and the VIF interpreter hands it on for the
-  one VU1 run that follows (`ps2x::vifmark::hudBatch`). "Running" is told by function ENTRIES only: a guest
+  one VU1 run that follows (`ps2x::vifmark::batchKind`: MARK 0x7D00 + the kind, 1 = the HUD's, 2 = a backdrop
+  picture). "Running" is told by function ENTRIES only: a guest
   function can be left half-way and taken up again, so code after a call is no reliable end. A rule by position
   alone failed twice: the pause menu has pieces in the same corners, and the game's menu flag (0x201eb8) is set
   for some frames while the HUD is still or again on the screen (it jumped to the middle for a third of a
@@ -593,7 +609,10 @@ default to any setting missing from the file (`loadSettings` in `main.cpp`).
   piece of its own.
 - **Field of view** multiplies the game's value: before the camera's set-up, and again right after the player's
   camera has written its own (`cameraUpdateHook`, which checks that the function ran to its end). It applies to
-  every camera of that kind, events included.
+  every camera of that kind, events included. The setting (`fov`, Gameplay) is in degrees across a 4:3 screen, 55
+  to 110, 75 being the game's own: the factor is setting / 75. The launcher and the F2 menu show the degrees
+  across the screen as it is (`options::viewText`): the same number at 4:3, and the widened one in widescreen (75
+  shows as 87, 90 as 102).
 - Cost, measured in the cave (a heavy scene), 144 pictures a second: 116% (= widescreen) +4% of a run's CPU time,
   130% +15%, 150% +22%, the same at every resolution; the graphics card 1.2 ms a picture at 3x and 2.5 ms at 6x,
   up to 17% more at 130-150% and 6x.
@@ -741,4 +760,8 @@ set-up is staged empty).
 `check_updates`, `disc_image`, `preset` and `custom` are the launcher's own lines, not options of the table.
 
 Presets (Original, Remastered, STAR) are defined by the `presets` column of the options table. The launcher keeps
-the chosen one in `preset =`; any change of any setting makes it Custom.
+the chosen one in `preset =`; any change of any setting makes it Custom. Since 0.9.2 Remastered has no
+self-shadows and STAR has widescreen. A settings file from before 0.9.2 (it has no `widescreen` line) that names a
+preset is read as that preset is now: until then the launcher wrote `custom` as soon as a value left its preset,
+so a named preset means the player chose it. A file of the player's own settings keeps every line, and
+widescreen, which it does not have, is off for it.

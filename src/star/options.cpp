@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -18,11 +19,12 @@ namespace star::options
             "move fast. It also removes much of the challenge of the original game: going above 100% is not recommended.";
         constexpr const char *kWideView =
             "A wider view shows more, but everything looks smaller and farther away than it is: reach and distance in melee "
-            "are harder to judge. The game was balanced for 100%.";
+            "are harder to judge. The game was balanced for the default.";
 
         // The wording (2026-11-26, the user's "streamlining the wording"): a short label, one or two plain sentences under
         // it. Presets: Original, Remastered, STAR. The fallbacks (an option without a line in the file) are the STAR
-        // preset's, so that a fresh install starts on it (the user's choice, 2026-11-26).
+        // preset's, so that a fresh install starts on it (the user's choice, 2026-11-26); but see withFallbacks for
+        // files from before 0.9.2 and for widescreen.
         std::vector<Option> makeTable()
         {
             std::vector<Option> t;
@@ -35,13 +37,14 @@ namespace star::options
                           {"5", "5x  3200x2240"},
                           {"6", "6x  3840x2688"}},
                          false, "3", {"1", "3", "3"}});
-            // (2026-11-29, after players asked: the game's own 16:9 mode, shown at 16:9. Off in every preset. One switch
-            // with the game's own SCREEN RATIO option: game_fixes.cpp, optionsApplyHook.)
+            // (2026-11-29, after players asked: the game's own 16:9 mode, shown at 16:9. On in the STAR preset only (the
+            // user's word for 0.9.2); without a line it is off: a settings file of the player's own from before 0.9.2
+            // keeps its 4:3. One switch with the game's own SCREEN RATIO option: game_fixes.cpp, optionsApplyHook.)
             t.push_back({"widescreen", Page::Graphics, "Picture", "Widescreen (16:9)",
                          "Fills a 16:9 screen: the view keeps its height and shows more at the sides. The HUD stays in its "
                          "corners; menus and text keep their shape in the middle of the screen. The same switch as SCREEN "
                          "RATIO in the game's own options.",
-                         kOnOff, true, "off", {"off", "off", "off"}});
+                         kOnOff, true, "off", {"off", "off", "on"}});
             t.push_back({"fxaa", Page::Graphics, "Picture", "FXAA", "Smooths the jagged edges that are left. Softens the picture slightly.", kOnOff,
                          true, "on", {"off", "on", "on"}});
             // (2026-11-26, the user's: "most people will be looking for a checkbox that says 60fps": Smooth motion became
@@ -71,7 +74,7 @@ namespace star::options
                          "The game's self-shadows are very buggy: hard patches on creatures' bodies that jump around as they breathe and "
                          "flicker as you move. None gives the cleanest picture (best with Sharp shadows on); creatures still cast "
                          "shadows on the ground, walls and others.",
-                         {{"on", "As the game draws them"}, {"off", "None"}}, false, "off", {"on", "on", "off"}});
+                         {{"on", "As the game draws them"}, {"off", "None"}}, false, "off", {"on", "off", "off"}});
             t.push_back({"shadow_walls", Page::Graphics, "Shadows", "Shadows stop at walls",
                          "The game's creature shadows pass through pillars and walls, so the same shadow shows again on the far side and "
                          "on the ground behind. On: a shadow stops at the first surface in its way (scenery on screen only).",
@@ -82,6 +85,12 @@ namespace star::options
             t.push_back({"glow", Page::Graphics, "Effects", "Glow", "The game's soft glow over the picture.", kOnOff, true, "on",
                          {"on", "on", "on"}});
             // ---- Gameplay ----
+            // (2026-11-29, the user's: on the Gameplay page, and in degrees, "since that's what players understand best".
+            // The file's number is degrees across a 4:3 screen, 75 = the game's own; the slider shows them for the screen
+            // as it is: viewText.)
+            t.push_back({"fov", Page::Gameplay, "View", "Field of view",
+                         "How much of the world the view takes in, in degrees from the screen's left edge to its right.", {}, false,
+                         "75", {nullptr, nullptr, nullptr}, false, {55, 110, "%d", 75, kWideView, nullptr, true}});
             t.push_back({"text_fixes", Page::Gameplay, "Text", "Text fixes",
                          "Fixes overlapping and broken text in the English patch: Item Repair's cost line, and a broken letter in four "
                          "item texts (Yin-Yang Charm, Hide Gloves, Stun Gun, S&W No. 2). The wording stays as it is.",
@@ -130,8 +139,6 @@ namespace star::options
                          "How much the game's slow-downs of turning (ailments, a heavy load, some ground) apply to the mouse.",
                          {{"off", "Off"}, {"soft", "Softened (half speed becomes 71%)"}, {"full", "Full (as with a controller)"}}, false, "full",
                          {nullptr, nullptr, nullptr}});
-            t.push_back({"fov", Page::Experimental, "View", "Field of view", "How much of the world the view takes in.",
-                         {}, false, "100", {nullptr, nullptr, nullptr}, false, {70, 150, "%d%%", 100, kWideView, "%d%% (PS2 Default)"}});
             t.push_back({"debug_menu", Page::Experimental, "Testing", "Debug page in the F2 menu",
                          "Change settings, item spawner, creature spawner, location teleport, create teleport points.\n"
                          "Also turns on two developer keys: F8 saves a memory dump (about 32 MB a press) and F10 saves one "
@@ -162,11 +169,13 @@ namespace star::options
             {"original", "Original", "As it was on the PlayStation 2.",
              "The game's own look: 640x448, 30fps, the game's shadows, flicker filter and glow. No changes to how it plays."},
             {"remastered", "Remastered", "The original, sharper and smoother.",
-             "3x resolution, FXAA, unlocked framerate, sharp and close-up shadows, no flicker filter, reduced input lag, "
-             "the text fixes and true analog aiming."},
-            {"star", "STAR", "Remastered, plus shadow fixes and mouse play.",
-             "Everything in Remastered, plus no self-shadows (the game's are very buggy), shadows that stop at walls, and mouse "
-             "and keyboard play."},
+             "3x resolution, FXAA, unlocked framerate, sharp and close-up shadows, no self-shadows (the game's are very "
+             "buggy), no flicker filter, reduced input lag, the text fixes and true analog aiming."},
+            // (the user's wording, 2026-11-29: the old one "focuses too much on shadows". Their short line ended in
+            // "... true widescreen support", five letters more than the launcher's button shows.)
+            {"star", "STAR", "Remastered, plus PC controls and true widescreen.",
+             "Everything in Remastered, plus rebindable PC controls, proper widescreen support, and adjustable field of "
+             "view."},
         };
 
         std::string lower(std::string text)
@@ -193,6 +202,14 @@ namespace star::options
         return page == Page::Experimental ? "These settings fundamentally go against the game's intended experience and are "
                                             "recommended for repeat playthroughs."
                                           : nullptr;
+    }
+
+    std::string viewText(int degrees, bool wide, bool atMark)
+    {
+        // (the same sum as game_fixes.cpp, scaleFov: in widescreen the view keeps its height and gains at the sides)
+        const double shown = wide ? 2.0 * std::atan(std::tan(degrees * 3.14159265358979 / 360.0) * (448.0 / 360.0)) * 180.0 / 3.14159265358979
+                                  : static_cast<double>(degrees);
+        return std::to_string(static_cast<int>(shown + 0.5)) + "\xC2\xB0" + (atMark ? (wide ? " (Default)" : " (PS2 Default)") : "");
     }
 
     const std::vector<Option> &table()
@@ -370,11 +387,33 @@ namespace star::options
 
     Values withFallbacks(const Values &fromFile)
     {
+        // The preset the file names, and whether the file has any setting at all. Two cases take a preset's values as
+        // they are NOW instead of the file's lines:
+        //   - nothing in the file (or no file): a fresh start, on STAR;
+        //   - a file from before 0.9.2 (it has no widescreen line) that names a preset. Until then the launcher wrote
+        //     "custom" as soon as a value left its preset, so a named preset means the values were that preset's;
+        //     the player chose the preset, and gets what it is today (0.9.2: Remastered without self-shadows, STAR
+        //     with widescreen). A file of the player's own settings keeps every line, and widescreen, which it does
+        //     not have, is off.
+        int named = -1;
+        if (const auto saved = fromFile.find("preset"); saved != fromFile.end())
+            for (int p = 0; p < kPresetCount; ++p)
+                if (saved->second == kPresets[p].id)
+                    named = p;
+        bool any = false;
+        for (const Option &one : table())
+            if (const auto found = fromFile.find(one.key); found != fromFile.end() && !found->second.empty())
+                any = true;
+        if (!any)
+            named = kPresetCount - 1;
+        const bool preset = named >= 0 && (!any || fromFile.find("widescreen") == fromFile.end());
         Values values;
         for (const Option &one : table())
         {
             const auto found = fromFile.find(one.key);
             std::string value = found != fromFile.end() && !found->second.empty() ? found->second : std::string(one.fallback);
+            if (preset && one.presets[named])
+                value = one.presets[named];
             // the other spellings the program reads (main.cpp loadSettings), for every on / off option (a switch, or
             // Framerate's two choices)
             const bool onOff = one.toggle || (one.choices.size() == 2 && std::string(one.choices[0].value) == "off" &&

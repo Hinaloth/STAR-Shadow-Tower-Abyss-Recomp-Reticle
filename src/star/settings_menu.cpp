@@ -80,7 +80,7 @@ namespace star
                 {"melee_swings", s.meleeMode.load() == 2 ? "buttons" : s.meleeMode.load() == 1 ? "flick" : "direction"},
                 {"mouse_slowdown", s.mouseSlowdown.load() == 2 ? "full" : s.mouseSlowdown.load() == 1 ? "soft" : "off"},
                 {"mouse_live_view", s.liveLook.load() ? "on" : "off"},
-                {"fov", std::to_string(s.fovPercent.load())},
+                {"fov", std::to_string(s.fovDegrees.load())},
                 {"debug_menu", s.debugMenu.load() ? "on" : "off"},
             };
             const bindings::Binds binds = bindings::live();
@@ -160,6 +160,9 @@ namespace star
                 const options::Option &one = at(key);
                 int number = std::clamp(value, one.slider.min, one.slider.max);
                 const char *format = one.slider.formatAtMark && number == one.slider.mark ? one.slider.formatAtMark : one.slider.format;
+                const std::string view = one.slider.viewDegrees ? options::viewText(number, live().wideScreen.load(), number == one.slider.mark) : std::string();
+                if (one.slider.viewDegrees)
+                    format = view.c_str(); // (no % in it: shown as it is)
                 ui->set_next_width(320.0f);
                 const bool changed = ui->slider_int(one.label, &number, one.slider.min, one.slider.max, format) != 0;
                 const bool active = ui->is_item_active() != 0;
@@ -325,6 +328,13 @@ namespace star
             bool changed = false;
             Page page{ui, {}};
 
+            {
+                bool letGo = false;
+                int fov = s.fovDegrees.load();
+                if (page.slider("fov", fov, letGo))
+                    s.fovDegrees.store(fov); // (game_fixes.cpp, the camera's set-up: from the next frame)
+                changed = changed || letGo;
+            }
             bool text = s.textFixes.load();
             if (page.toggle("text_fixes", text))
             {
@@ -615,14 +625,6 @@ namespace star
                 changed = true;
             }
 
-            {
-                bool letGo = false;
-                int fov = s.fovPercent.load();
-                if (page.slider("fov", fov, letGo))
-                    s.fovPercent.store(fov); // (game_fixes.cpp, the camera's set-up: from the next frame)
-                changed = changed || letGo;
-            }
-
             // read at start-up (debug_menu.cpp adds its page then): written for the next start
             bool debug = s.debugMenu.load();
             if (page.toggle("debug_menu", debug))
@@ -683,7 +685,7 @@ namespace star
         s.fxaa.store(envOn("PS2X_PCSX2_FXAA", false));
         s.wideScreen.store(envOn("STAR_WIDESCREEN", false));
         if (const char *fov = std::getenv("STAR_FOV"); fov && *fov)
-            s.fovPercent.store(std::clamp(std::atoi(fov), 50, 200));
+            s.fovDegrees.store(std::clamp(std::atoi(fov), 40, 150));
         s.smooth60.store(envOn("STAR_60FPS", true));
         s.flickerFilter.store(envOn("STAR_FLICKER_FILTER", false));
         s.glow.store(envOn("STAR_GLOW", true));

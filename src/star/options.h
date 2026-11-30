@@ -37,7 +37,13 @@ namespace star::options
         int mark = 0;                       // the warning shows for values above this
         const char *warning = nullptr;
         const char *formatAtMark = nullptr; // the format at the mark itself ("100% (PS2 Default)"; nullptr = format)
+        // The field of view: the number is degrees across a 4:3 screen, and what the slider shows is degrees across
+        // the screen as it is (viewText: wider in widescreen), not `format`.
+        bool viewDegrees = false;
     };
+    // What the field of view's slider shows for a value: "75°", in widescreen "87°" (the same view, wider by the
+    // screen's extra width), with "(PS2 Default)" / "(Default)" at the game's own.
+    std::string viewText(int degrees, bool wide, bool atMark);
 
     struct Option
     {

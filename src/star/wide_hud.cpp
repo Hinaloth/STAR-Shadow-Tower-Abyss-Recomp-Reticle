@@ -17,7 +17,8 @@
 // STAR 2026-11-29: the HUD in widescreen (wide_hud.h).
 namespace ps2x::vifmark
 {
-    bool hudBatch(); // ps2_vif1_interpreter.cpp: the VU1 run in hand draws one of the HUD's batches
+    bool hudBatch();      // ps2_vif1_interpreter.cpp: the VU1 run in hand draws one of the HUD's batches
+    uint32_t batchKind(); // what it draws, as the game's side marked it (game_fixes.cpp: 1 = the HUD's, 2 = a backdrop picture)
 }
 
 namespace star
@@ -214,7 +215,8 @@ namespace star
             const int px = 16;
             if (x1 <= kLeft || x0 >= kLeft + kWidth || y1 <= kTop || y0 >= kTop + kHeight)
                 return; // wholly off the screen
-            if (x1 - x0 >= 600 * px && !ps2x::vifmark::hudBatch())
+            const bool backdrop = ps2x::vifmark::batchKind() == 2u && vertices.size() % 4u == 0u;
+            if (x1 - x0 >= 600 * px && !ps2x::vifmark::hudBatch() && !backdrop)
                 return; // as wide as the screen (not the HUD's row of souls or ammunition, which can be)
             // The HUD's own batches go to their screen edge:
             // the row along the top (bars, souls, a weapon's ammunition: it can run nearly the whole width, in
@@ -236,9 +238,9 @@ namespace star
                 }
             }
             // The game's 2D ends at the screen's edges; in the middle of a wider screen, what lay beyond them would
-            // stand in the free space at the sides (the far end of a menu's plate, a list's scroll bar parked beside
-            // the screen). So, for everything but the HUD's batches, quad by quad (four vertices of the strip): a
-            // quad wholly beside the screen stays where it is, and one that crosses an edge is cut there (cutQuad).
+            // stand in the free space at the sides (a list's scroll bar parked beside the screen). So, for
+            // everything but the HUD's batches, quad by quad (four vertices of the strip): a quad wholly beside the
+            // screen stays where it is, and one that lies mostly beyond an edge is cut there (cutQuad).
             const bool quads = pivot == kLeft + kWidth / 2 && vertices.size() % 4u == 0u;
             // STAR_WIDE_QUAD_LOG=1 (a diagnostic): the batches that reach beyond the screen's right edge, quad by quad
             if (static const bool log = [] { const char *e = std::getenv("STAR_WIDE_QUAD_LOG"); return e && *e == '1'; }(); log && x1 > kLeft + kWidth)
@@ -261,8 +263,38 @@ namespace star
                     }
                 }
             }
+            // A backdrop picture (the title's: two pieces side by side, 512 and 128 wide, each the screen's height)
+            // fills the wide screen: its full-height pieces keep their x, which spreads them over the whole width,
+            // and grow by a third in height about the screen's middle, so the picture keeps its shape and loses
+            // an eighth at the top and at the bottom. What lies on it (the logo, the menu, the texts) stays in the
+            // middle like every menu. STAR_WIDE_BACKDROP=stretch (a test): the pieces keep their height (the picture
+            // a third wider than it was painted); =off: the picture in the middle, with empty sides.
+            static const int backdropWay = []
+            {
+                const char *v = std::getenv("STAR_WIDE_BACKDROP");
+                return v && *v == 's' ? 1 : v && *v == 'o' ? 2 : 0;
+            }();
             for (size_t i = 0; i < vertices.size(); ++i)
             {
+                if (backdrop && backdropWay != 2 && i % 4u == 0u)
+                {
+                    const int top = std::min(std::min(vertices[i].y, vertices[i + 1u].y), std::min(vertices[i + 2u].y, vertices[i + 3u].y));
+                    const int bottom = std::max(std::max(vertices[i].y, vertices[i + 1u].y), std::max(vertices[i + 2u].y, vertices[i + 3u].y));
+                    if (top <= kTop + 2 * px && bottom >= kTop + kHeight - 2 * px)
+                    {
+                        const int middle = kTop + kHeight / 2;
+                        for (size_t k = i; k < i + 4u && backdropWay == 0; ++k)
+                        {
+                            const int y = middle + ((vertices[k].y - middle) * 4) / 3;
+                            uint32_t word = 0;
+                            std::memcpy(&word, packet + vertices[k].at + 4, 4);
+                            word = (word & 0xFFFF0000u) | (static_cast<uint32_t>(std::clamp(y, 0, 0xFFFF)) & 0xFFFFu);
+                            std::memcpy(packet + vertices[k].at + 4, &word, 4);
+                        }
+                        i += 3u;
+                        continue;
+                    }
+                }
                 if (quads && i % 4u == 0u)
                 {
                     const int q0 = std::min(std::min(vertices[i].x, vertices[i + 1u].x), std::min(vertices[i + 2u].x, vertices[i + 3u].x));
@@ -272,9 +304,12 @@ namespace star
                         i += 3u;
                         continue;
                     }
-                    if (q0 < kLeft)
+                    // (Cut only when most of it lies beyond the edge, a thing parked there with a corner showing. A
+                    // plate that reaches over the edge by its end keeps the end: cut off in the middle of a wider
+                    // picture it showed a straight edge where the 4:3 screen had its border, the title's NEW GAME.)
+                    if (q0 < kLeft && kLeft - q0 > (q1 - q0) / 2)
                         cutQuad(packet, &vertices[i], q0, q1, kLeft, true);
-                    if (q1 > kLeft + kWidth)
+                    if (q1 > kLeft + kWidth && q1 - (kLeft + kWidth) > (q1 - q0) / 2)
                         cutQuad(packet, &vertices[i], q0, q1, kLeft + kWidth, false);
                 }
                 const Vertex &v = vertices[i];

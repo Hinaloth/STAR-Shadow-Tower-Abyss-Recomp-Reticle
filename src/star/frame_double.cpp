@@ -849,26 +849,9 @@ namespace star
                     ++s.unparsed;
             }
             {
-                // STAR 2026-11-29: widescreen. The game draws its 16:9 mode into the same 640x448 picture (game_fixes.cpp,
-                // screenModeHook), so the renderer is told to show the picture at 16:9: while 3D scenes come, and at 4:3
-                // again a third of a second after the last (the title, movies and loading screens are made for 4:3).
-                // And only after ten jobs without a scene in a row: when the game itself stood still for that third of
-                // a second (seen in a test whose picture dump held it up), the first job after it, one without a
-                // scene, showed one frame at 4:3 in the middle of play.
-                static int told = -1;
-                static long long lastScene = 0;
-                static int without = 0;
-                const long long now = nowNs();
-                const bool has = !scene.view.empty() && !scene.projected.empty();
-                if (has)
-                    lastScene = now;
-                without = has ? 0 : without + 1;
-                const int want = live().wideScreen.load(std::memory_order_relaxed) && lastScene != 0 && (now - lastScene < 333000000ll || without < 10) ? 1 : 0;
-                if (want != told)
-                {
-                    told = want;
-                    GSPcsx2Backend::SetOption("aspect", want ? "1.7778" : "0");
-                }
+                // STAR 2026-11-29: widescreen. Whether this job's picture is shown at 16:9 (the shape itself is told to
+                // the renderer by game_fixes.cpp, where the game draws its 2D layer: every screen but the opening movie).
+                const int want = live().wideScreen.load(std::memory_order_relaxed) && live().screenState.load(std::memory_order_relaxed) != 4 ? 1 : 0;
                 live().wideNow.store(want == 1, std::memory_order_relaxed); // (this thread runs the job: wide_hud.cpp)
             }
             if (scene.view.empty() || scene.projected.empty())

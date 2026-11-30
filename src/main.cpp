@@ -172,12 +172,21 @@ namespace
                 continue; // a controller's set-up (star/pad_map.h: read for the bindings below)
             entries.push_back({name, value});
         }
-        for (const star::options::Option &one : star::options::table())
-            if (std::none_of(entries.begin(), entries.end(), [&](const auto &entry) { return entry.first == one.key && !entry.second.empty(); }))
+        // The table's options as the launcher has them too (star/options.cpp, withFallbacks: the file's lines, the
+        // fallbacks for what has none, and a named preset as it is today for a file from before 0.9.2).
+        {
+            const star::options::Values fromFile = haveFile ? star::options::readFile(file) : star::options::Values();
+            const star::options::Values values = star::options::withFallbacks(fromFile);
+            for (const star::options::Option &one : star::options::table())
             {
-                entries.push_back({one.key, one.fallback});
-                fallbacks += (fallbacks.empty() ? "" : ", ") + std::string(one.key) + " = " + one.fallback;
+                const auto own = fromFile.find(one.key);
+                const std::string &value = values.at(one.key);
+                if (own == fromFile.end() || own->second.empty() || own->second != value)
+                    fallbacks += (fallbacks.empty() ? "" : ", ") + std::string(one.key) + " = " + value;
+                entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto &entry) { return entry.first == one.key; }), entries.end());
+                entries.push_back({one.key, value});
             }
+        }
         for (const auto &[name, value] : entries)
         {
             const char *variable = nullptr;
@@ -194,12 +203,12 @@ namespace
             }
             else if (name == "fov")
             {
-                // percent of the game's own field of view
-                const int percent = std::atoi(value.c_str());
-                if (percent >= 50 && percent <= 200)
+                // degrees across a 4:3 screen (75 = the game's own)
+                const int degrees = std::atoi(value.c_str());
+                if (degrees >= 40 && degrees <= 150)
                 {
                     variable = "STAR_FOV";
-                    setting = std::to_string(percent);
+                    setting = std::to_string(degrees);
                 }
             }
             else if (name == "aim_turn_speed" || name == "aim_look_speed")
@@ -326,7 +335,7 @@ namespace
         }
         say("settings from " + (haveFile ? star::logName(file) : std::string("(no file)")) + ": " + (applied.empty() ? "nothing" : applied));
         if (!fallbacks.empty())
-            say("settings without a line (the STAR preset's): " + fallbacks);
+            say("settings not taken from a line of the file (no line, or its preset as it is in this version): " + fallbacks);
     }
 
     bool readWholeFile(PS2CdImage &image, const char *name, std::vector<uint8_t> &out)

@@ -477,6 +477,11 @@ namespace star::launcher
                 // the value follows the drag; the file is written when it is let go
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 const char *format = one.slider.formatAtMark && number == one.slider.mark ? one.slider.formatAtMark : one.slider.format;
+                const std::string view = one.slider.viewDegrees
+                                             ? options::viewText(number, state.values["widescreen"] == "on", number == one.slider.mark)
+                                             : std::string();
+                if (one.slider.viewDegrees)
+                    format = view.c_str(); // (no % in it: shown as it is)
                 if (ImGui::SliderInt("##value", &number, one.slider.min, one.slider.max, format, ImGuiSliderFlags_AlwaysClamp))
                     value = std::to_string(number);
                 changed = ImGui::IsItemDeactivatedAfterEdit();

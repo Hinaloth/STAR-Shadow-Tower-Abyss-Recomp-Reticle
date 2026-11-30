@@ -2438,8 +2438,10 @@ namespace star
             const float now = guestFloat(rdram, kFovDegrees);
             if (now != g_fovWritten || g_fovBase <= 0.0f)
                 g_fovBase = now;
-            const int percent = std::clamp(live().fovPercent.load(std::memory_order_relaxed), 50, 200);
-            float wanted = g_fovBase * static_cast<float>(percent) / 100.0f;
+            // (the setting is degrees for the player's own camera, whose own value is 75; other cameras, an event's,
+            // are widened or narrowed in the same proportion)
+            const int degrees = std::clamp(live().fovDegrees.load(std::memory_order_relaxed), 40, 150);
+            float wanted = g_fovBase * static_cast<float>(degrees) / 75.0f;
             // In widescreen the view keeps its height and gains at the sides (the user's choice, 2026-11-29): the game's
             // 16:9 mode cuts the height by 448 / 360, so the angle is widened until the height is the same again
             // (75 degrees become 87.4).
@@ -2577,27 +2579,39 @@ namespace star
     // 2 also every 60th frame's steps and batches in order (with STAR_HUD_WATCH=<hex>,...: those functions' entries).
     namespace
     {
-        constexpr uint32_t kBatch = 0x181420u, kPacketClose = 0x1549D0u, kHudMark = 0x7D01u;
+        constexpr uint32_t kBatch = 0x181420u, kPacketClose = 0x1549D0u, kBatchMark = 0x7D00u; // + the batch's kind
         constexpr uint32_t kQuadCountFromGp = 0x7B04u; // the quads waiting for FUN_00181420: a word at gp - 0x7b04
         PS2Runtime::RecompiledFunction g_batch = nullptr, g_packetClose = nullptr;
         // Which of the frame's 2D drawing steps is running, told by the ENTRIES of the functions that begin them (a
         // function here may be left half-way and taken up again later, when the packet space runs out and the game
         // waits: code after a call to the original is not a reliable end). The game thread.
+        // What a batch is, for the picture at 16:9 (wide_hud.cpp): 0 = nothing special (menus, texts: in the screen's
+        // middle, in their own shape), 1 = the HUD's (to its screen edge), 2 = a screen's backdrop picture (its
+        // full-height pieces fill the wide screen).
+        //   - The title's picture (a layout of sprites: the 512 + 128 wide backdrop, the logo) is drawn by the first
+        //     drawer of states 5 and 6, FUN_001dce70, and under the title's menus (memory card, load, options) by
+        //     theirs, FUN_0018e980, with a dimmer over it. FUN_00189f40 calls that first drawer at 0x18a008 and
+        //     flushes after it at 0x18a010.
+        //   - The loading screen (state 39, drawer FUN_0018e270: the face and NOW LOADING on black) counts as HUD:
+        //     its pieces go to the wide screen's right edge, where the 4:3 screen's edge was.
         struct Step
         {
             uint32_t function; // entered ...
             uint32_t from;     // ... from this return address (0: from anywhere)
-            bool hud;          // what follows is the HUD's
+            uint32_t kind;     // what follows is of this kind
             PS2Runtime::RecompiledFunction original;
         };
         Step g_steps[] = {
-            {0x19A920u, 0x19A8F0u, true, nullptr}, // FUN_0019a920 called by the play state's drawer: the HUD's elements
-            {0x18ACA0u, 0u, false, nullptr},       // FUN_0018aca0: the message line (the drawer draws it first)
-            {0x189F40u, 0u, false, nullptr},       // FUN_00189f40, the whole 2D layer: its dimmers and texts come before the drawer
-            {0x12A070u, 0u, false, nullptr},       // the frame's list begins
-            {0x12B600u, 0u, false, nullptr},       // (the other list: the title, loading)
+            {0x19A920u, 0x19A8F0u, 1u, nullptr}, // FUN_0019a920 called by the play state's drawer: the HUD's elements
+            {0x18ACA0u, 0u, 0u, nullptr},        // FUN_0018aca0: the message line (the drawer draws it first)
+            {0x1DCE70u, 0x18A010u, 2u, nullptr}, // FUN_001dce70: the title's picture
+            {0x18E980u, 0x18A010u, 2u, nullptr}, // FUN_0018e980: the title's picture under the title's menus
+            {0x18E270u, 0x18A070u, 1u, nullptr}, // FUN_0018e270: the loading screen
+            {0x189F40u, 0u, 0u, nullptr},        // FUN_00189f40, the whole 2D layer: its dimmers and texts come before the drawer
+            {0x12A070u, 0u, 0u, nullptr},        // the frame's list begins
+            {0x12B600u, 0u, 0u, nullptr},        // (the other list: the title, loading)
         };
-        bool g_inHud = false;
+        uint32_t g_batchKind = 0u;
         // STAR_HUD_LOG=2 (a diagnostic): every 60th frame's steps and batches in their order, with the entries of the
         // functions in STAR_HUD_WATCH=<hex>,... (up to 12) among them.
         int g_hudLog = -1;
@@ -2648,25 +2662,43 @@ namespace star
                                 now[1], now[2], now[3], now[4], now[5], getRegU32(ctx, 31), 10);
                 }
             }
+            if (step.function == 0x189F40u)
+            {
+                // The game's 2D screen state, once a frame in every state; and from it the picture's shape. Widescreen:
+                // the game draws its 16:9 mode into the same 640x448 picture (screenModeHook), so the renderer is told
+                // to show the picture at 16:9. Everything the game draws itself is brought into shape for that
+                // (wide_hud.cpp: the HUD, the menus and texts, the title's and the loading screen's pictures); the
+                // opening movie (state 4; the game's only movie file) is a 4:3 film and is shown as one. Told here
+                // and not where the frame's drawing is planned: the movie sends no drawing jobs.
+                const int state = static_cast<int>(guestWord(rdram, getRegU32(ctx, 28) - 0x7E80u));
+                live().screenState.store(state, std::memory_order_relaxed);
+                static int told = -1;
+                const int want = live().wideScreen.load(std::memory_order_relaxed) && state != 4 ? 1 : 0;
+                if (want != told)
+                {
+                    told = want;
+                    GSPcsx2Backend::SetOption("aspect", want ? "1.7778" : "0");
+                }
+            }
             if (step.from == 0u || getRegU32(ctx, 31) == step.from)
-                g_inHud = step.hud;
+                g_batchKind = step.kind;
             step.original(rdram, ctx, runtime); // nothing after the call
         }
 
         void batchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t from = getRegU32(ctx, 31);
-            const bool hud = g_inHud;
-            if (from == 0x18A078u)
-                g_inHud = false; // FUN_00189f40's own flush right after the state's drawer: the drawer's last
+            const uint32_t kind = g_batchKind;
+            if (from == 0x18A078u || from == 0x18A018u)
+                g_batchKind = 0u; // FUN_00189f40's own flush right after a state's drawer: the drawer's last
             const int32_t quads = static_cast<int32_t>(guestWord(rdram, getRegU32(ctx, 28) - kQuadCountFromGp));
             if (hudTrace())
-                std::printf("[hud]   batch from %08x: %d quads (%s)%c", from, quads, hud ? "HUD" : "not", 10);
+                std::printf("[hud]   batch from %08x: %d quads (%s)%c", from, quads, kind == 1u ? "HUD" : kind == 2u ? "backdrop" : "not", 10);
             // STAR_HUD_MARK=0 (a test): no marks
             static const bool off = [] { const char *e = std::getenv("STAR_HUD_MARK"); return e && *e == '0'; }();
             // Only a batch that will be sent (the function does nothing without quads), and the mark closed at once:
             // see "How the game's packets are built" above.
-            if (hud && quads > 0 && !off && g_packetQuadword && g_packetClose && live().wideScreen.load(std::memory_order_relaxed))
+            if (kind != 0u && quads > 0 && !off && g_packetQuadword && g_packetClose && live().wideScreen.load(std::memory_order_relaxed))
             {
                 R5900Context scratch = *ctx;
                 SET_GPR_U32(&scratch, 4, 1u);
@@ -2677,7 +2709,7 @@ namespace star
                 const uint32_t at = getRegU32(&scratch, 2) & 0x1FFFFFFFu;
                 if (inRam(at) && (at & 15u) == 0u)
                 {
-                    const uint32_t words[4] = {0x10000000u, 0u, 0x07000000u | kHudMark, 0u}; // DMA CNT 0; VIF MARK, NOP
+                    const uint32_t words[4] = {0x10000000u, 0u, 0x07000000u | (kBatchMark + kind), 0u}; // DMA CNT 0; VIF MARK, NOP
                     std::memcpy(rdram + at, words, sizeof(words));
                 }
                 scratch = *ctx;
@@ -2691,7 +2723,8 @@ namespace star
 
         bool installHudSteps(PS2Runtime &runtime)
         {
-            static const PS2Runtime::RecompiledFunction hooks[] = {&stepHook<0>, &stepHook<1>, &stepHook<2>, &stepHook<3>, &stepHook<4>};
+            static const PS2Runtime::RecompiledFunction hooks[] = {&stepHook<0>, &stepHook<1>, &stepHook<2>, &stepHook<3>,
+                                                                   &stepHook<4>, &stepHook<5>, &stepHook<6>, &stepHook<7>};
             static_assert(std::size(hooks) == std::size(g_steps));
             bool all = replace(runtime, kBatch, &batchHook, g_batch);
             if (runtime.hasFunction(kPacketClose))
@@ -2822,8 +2855,8 @@ namespace star
             const bool mode = replace(runtime, kScreenMode, &screenModeHook, g_screenMode);
             const bool camera = replace(runtime, kCameraSetup, &cameraSetupHook, g_cameraSetup) &&
                                 replace(runtime, kCameraUpdate, &cameraUpdateHook, g_cameraUpdate);
-            std::printf("[STAR option] wide screen %s, field of view %d%% (switches: %s, %s)%c", live().wideScreen.load() ? "on" : "off",
-                        live().fovPercent.load(), mode ? "installed" : "NOT installed", camera ? "installed" : "NOT installed", 10);
+            std::printf("[STAR option] wide screen %s, field of view %d degrees at 4:3 (switches: %s, %s)%c", live().wideScreen.load() ? "on" : "off",
+                        live().fovDegrees.load(), mode ? "installed" : "NOT installed", camera ? "installed" : "NOT installed", 10);
             // (STAR_RATIO_LINK=0, a test: the game's SCREEN RATIO option and the setting apart, as before)
             if (const char *link = std::getenv("STAR_RATIO_LINK"); !(link && *link == '0'))
             {
