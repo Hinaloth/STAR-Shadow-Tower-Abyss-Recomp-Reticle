@@ -348,7 +348,13 @@ namespace star::launcher
                 textColored(kAsk, "Choose your disc image of Shadow Tower Abyss (SLPS-25217) with the English patch (ISO or CHD), or "
                                   "drop it on this window.");
             else if (!state.discProblem.empty())
+            {
                 textColored(kBad, state.discProblem.c_str());
+                // (2026-12-02, the user's wish: where to get help; the log tells which parts of the program differ)
+                // (the address itself broke in three places in the launcher's column: named, not spelled out)
+                note("For support, contact the creator or open an issue on STAR's GitHub page, and attach the file "
+                     "play_last.log from STAR's logs folder.");
+            }
             else
                 textColored(kGood, "Ready: Shadow Tower Abyss (SLPS-25217) with the English patch.");
             if (ImGui::Button(state.disc.empty() ? "Choose..." : "Choose another...", ImVec2(px(state, 170.0f), 0.0f)))
