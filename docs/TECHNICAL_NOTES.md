@@ -524,9 +524,12 @@ the camera and every object moved part of the way from the previous frame to thi
   prints every operation over 3 ms: always a single small draw packet). Not the GIF thread
   (`PS2X_GIF_CHUNK_LOG`), not a wait for the graphics card's fences (`PS2X_VK_WAIT_LOG`), not there with
   Direct3D 11 (`PS2X_PCSX2_API=d3d11`), and at the same phase of the PC's clock in runs minutes apart: so not
-  something this program times, but something else on the PC that meets the Vulkan driver once a second (the PC
-  runs several programs that read the graphics card's sensors). Not found out further. These stalls are what
-  makes a picture late now and then; 0.9.2 had 10 ms of slack that hid them.
+  something this program times, but something else on the PC that meets the Vulkan driver once a second. With
+  the PC's hardware-monitoring programs closed (the kind that read the graphics card's sensors about once a second,
+  such as MSI Afterburner, NZXT CAM or Rainmeter) they are gone (2026-12-02, 40 s at 59.94 Hz: the renderer's time
+  over a pass at most 3.4 ms in 2051 passes, `stallMs` 0, present call to screen 9.4 ms, every picture at its
+  planned refresh). Which program it was: not found out. These stalls are what makes a picture late now and then;
+  0.9.2 had 10 ms of slack that hid them.
 - **A write to a display register waits for the game's own run only (`gsPrivWriteOwnOnly`, ps2_memory.cpp).** The
   game sets its display (sceGsPutDispEnv) at the vblank where it swaps buffers, 27 to 33 ms after it handed the
   frame over. That write waited for the worker to be at rest: a pass not begun by then was given up ("the game
