@@ -28,6 +28,7 @@ extern "C" __declspec(dllimport) int __stdcall TerminateProcess(void *process, u
 #include "star/frame_double.h"
 #include "star/host_sampler.h"
 #include "star/live_settings.h"
+#include "star/disc_pieces.h"
 #include "star/debug_menu.h"
 #include "star/window_watch.h"
 #include "star/sha256.h"
@@ -347,6 +348,94 @@ namespace
         return out.empty() || image.read(static_cast<uint64_t>(entry.lba) * PS2CdImage::kSectorSize, out.data(), out.size());
     }
 
+    // STAR 2026-12-02: a program that is not the English-patched one, compared with it piece by piece (4 KB each,
+    // star/disc_pieces.h: fingerprints, no game data). The log says how many pieces differ and where, as addresses,
+    // and whether in the code or the data after it: what tells whether another version of the game (another revision
+    // of the English patch, a translation made on it, the untranslated Japanese disc) could be supported, without
+    // anyone sending a disc or a file. Written once for each program met.
+    void describeProgramDifference(const std::vector<uint8_t> &elf, const std::string &hash)
+    {
+        static std::string told;
+        if (hash == told)
+            return;
+        told = hash;
+        namespace disc = star::disc;
+        // where the player's program is loaded from and to (its first program header), if it can be read
+        uint32_t loadOffset = disc::kLoadOffset, loadAddress = disc::kLoadAddress, loadSize = disc::kLoadSize;
+        bool ownLayout = false;
+        if (elf.size() >= 0x34u)
+        {
+            uint32_t phoff = 0;
+            std::memcpy(&phoff, elf.data() + 0x1Cu, 4);
+            if (phoff != 0u && static_cast<size_t>(phoff) + 32u <= elf.size())
+            {
+                uint32_t header[8];
+                std::memcpy(header, elf.data() + phoff, sizeof(header));
+                if (header[0] == 1u)
+                {
+                    ownLayout = header[1] != disc::kLoadOffset || header[2] != disc::kLoadAddress || header[4] != disc::kLoadSize;
+                    loadOffset = header[1];
+                    loadAddress = header[2];
+                    loadSize = header[4];
+                }
+            }
+        }
+        unsigned differ = 0, code = 0, data = 0, outside = 0;
+        std::string runs;
+        int runsListed = 0;
+        long long runFrom = -1, runTo = -1; // file offsets of the run of differing pieces being gathered
+        const auto where = [&](long long fileOffset) -> std::string
+        {
+            char text[64];
+            if (fileOffset >= loadOffset && fileOffset < static_cast<long long>(loadOffset) + loadSize)
+                std::snprintf(text, sizeof(text), "0x%06llx", static_cast<unsigned long long>(loadAddress + (fileOffset - loadOffset)));
+            else
+                std::snprintf(text, sizeof(text), "file byte %lld", fileOffset);
+            return text;
+        };
+        const auto closeRun = [&]
+        {
+            if (runFrom < 0)
+                return;
+            if (runsListed++ < 40)
+                runs += (runs.empty() ? "" : ", ") + where(runFrom) + "-" + where(runTo - 1);
+            runFrom = runTo = -1;
+        };
+        for (unsigned i = 0; i < disc::kPieces; ++i)
+        {
+            const size_t from = static_cast<size_t>(i) * disc::kPieceSize;
+            const size_t size = from < elf.size() ? std::min<size_t>(disc::kPieceSize, elf.size() - from) : 0u;
+            const bool same = size != 0u && star::Sha256::hex(elf.data() + from, size).compare(0, 16, disc::kPrints[i]) == 0;
+            if (same)
+            {
+                closeRun();
+                continue;
+            }
+            ++differ;
+            if (from < loadOffset || from >= static_cast<size_t>(loadOffset) + loadSize)
+                ++outside;
+            else if (loadAddress + (from - loadOffset) < disc::kCodeEnd)
+                ++code;
+            else
+                ++data;
+            if (runFrom < 0)
+                runFrom = static_cast<long long>(from);
+            runTo = static_cast<long long>(std::min<size_t>(from + disc::kPieceSize, std::max<size_t>(elf.size(), from + 1u)));
+        }
+        closeRun();
+        char line[400];
+        std::snprintf(line, sizeof(line),
+                      "[disc] the program differs from STAR's in %u of %u pieces of 4 KB: %u in the code (0x%x-0x%x), %u in the data after it, "
+                      "%u outside the loaded part; its size %zu bytes (STAR's %u)%s",
+                      differ, disc::kPieces, code, disc::kLoadAddress, disc::kCodeEnd, data, outside, elf.size(), disc::kProgramSize,
+                      ownLayout ? "; it is laid out otherwise (another loaded part), so the addresses are its own" : "");
+        say(line);
+        if (!runs.empty())
+            say("[disc] the pieces that differ: " + runs + (runsListed > 40 ? " and " + std::to_string(runsListed - 40) + " more runs" : ""));
+        if (elf.size() != disc::kProgramSize)
+            say("[disc] the size differs: everything after the first difference may only be moved, not changed");
+    }
+
     // Opens the disc image and checks SYSTEM.CNF and the boot program's hash: "" when it is the disc STAR is made for,
     // else what is wrong, in the player's words (the launcher shows it). The program is left in elf.
     std::string checkDisc(const fs::path &iso, std::vector<uint8_t> &elf, int &code)
@@ -366,11 +455,29 @@ namespace
             return std::string("This is another game's disc, not Shadow Tower Abyss (") + kSerial + ").";
         if (!readWholeFile(image, kBootElf, elf))
             return std::string("This disc image has no ") + kBootElf + " (its program).";
+        // STAR_TEST_ELF_POKE=<hex address>:<hex byte>,... (a test of describeProgramDifference): those bytes of the
+        // program changed as it is read
+        if (const char *poke = std::getenv("STAR_TEST_ELF_POKE"); poke && *poke)
+            for (const char *at = poke; *at;)
+            {
+                char *end = nullptr;
+                const unsigned long address = std::strtoul(at, &end, 16);
+                if (!end || *end != ':')
+                    break;
+                const unsigned long value = std::strtoul(end + 1, &end, 16);
+                const size_t offset = star::disc::kLoadOffset + (address - star::disc::kLoadAddress);
+                if (address >= star::disc::kLoadAddress && offset < elf.size())
+                    elf[offset] = static_cast<uint8_t>(value);
+                if (*end != ',')
+                    break;
+                at = end + 1;
+            }
         const std::string hash = star::Sha256::hex(elf.data(), elf.size());
         if (hash != kBootElfSha256)
         {
             say(std::string(kBootElf) + " sha256 " + hash + " differs from the English-patched program STAR was built from (" +
                 kBootElfSha256 + ")");
+            describeProgramDifference(elf, hash);
             return "This is Shadow Tower Abyss, but not with the English patch STAR is made for (its program differs).";
         }
         say(std::string(kBootElf) + " sha256 " + hash + " (matches)");
@@ -385,7 +492,7 @@ namespace
         int code = kExitOk;
         if (const std::string problem = checkDisc(iso, elf, code); !problem.empty())
         {
-            say(iso.string() + ": " + problem);
+            say(star::logName(iso) + ": " + problem); // (the file's name only: logs get posted with bug reports)
             return code;
         }
         std::error_code error;
@@ -395,7 +502,7 @@ namespace
         out.write(reinterpret_cast<const char *>(elf.data()), static_cast<std::streamsize>(elf.size()));
         if (!out)
         {
-            say("cannot write " + bootElfPath.string());
+            say("cannot write " + star::logName(bootElfPath));
             return kExitInitFailed;
         }
         return kExitOk;
@@ -858,7 +965,7 @@ int main(int argc, char *argv[])
         }
         if (!runtime.loadELF(bootElfPath.string()))
         {
-            say("failed to load " + bootElfPath.string());
+            say("failed to load " + star::logName(bootElfPath));
             return kExitInitFailed;
         }
         char entry[16];

@@ -11,7 +11,17 @@ code of the game. Function names like `FUN_001c4760` are Ghidra's: the number is
 **Every address in this file is for one program only:** `SLPS_252.17` from the Japanese disc (SLPS-25217) with the
 2011 English fan patch, 1,056,944 bytes, SHA-256
 `3c2097cd15ae6957ce7dfd5c424a073156ac22eb9ef21a744dc2f34ded12c6d8`. STAR refuses any other program at start-up
-(`checkDisc` in `src/main.cpp`). The unpatched Japanese program was never tried.
+(`checkDisc` in `src/main.cpp`). The unpatched Japanese program was never tried. Only the program is checked: the
+game's text is in `TARGET/STAZ.STZ`, which STAR does not look at.
+
+**Another version of the program** (another revision of the English patch, a translation made on top of it, the
+unpatched Japanese disc): when STAR refuses one, the log (`logs/play_last.log`) says which 4 KB pieces of it differ
+from the supported program, by address, and whether they lie in the code (up to `0x1ef700`) or in the data after it
+(`[disc]` lines; `src/star/disc_pieces.h` holds the supported program's fingerprints, made by
+`tools/disc_pieces.py`; no game data). Data only: such a version could run on the same translated code, with the
+English-only text fixes switched off for it. Code: it needs a translation of its own, and every fix checked
+against it. `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...` changes bytes of the program as it is read, to test
+this.
 
 ## Contents
 
@@ -789,6 +799,7 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `PS2X_GS_RENDERER=native` + `PS2X_GS_TRACE=<tick>:<count>:<file>` | A list of every draw of a frame |
 | `PS2X_GAME_MENU_OPEN_AT=<ticks>`, `STAR_MENU_PAGE_FIRST=<page>` | Open the F2 menu by itself on a page |
 | `STAR_SETTINGS=<file>` | Another settings file, so a test never touches the player's |
+| `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...` | The game's program changed as it is read: the refusal and its `[disc]` lines |
 | `STAR_UPDATE_API=<url>`, `STAR_UPDATE_AS=<version>`, `STAR_LAUNCHER_UPDATE=1` | The update: ask a test server, take itself for another version, click Update by itself |
 | `STAR_LAUNCHER_SHOT=<png>` (+ `_PAGE`, `_SCROLL`, `_PRESET`, `_SET`, `_CONTROLS`, `_BIND`, `_PAD`, `_JOY`, `_SHOT_AT`) | Pictures and actions in the launcher |
 | `PS2X_TEST_JOYSTICK=<name>[\|<name>]` | A virtual controller SDL does not know (several: in that order) |
