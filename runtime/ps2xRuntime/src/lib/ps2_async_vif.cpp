@@ -58,6 +58,7 @@ namespace ps2x::asyncvif
         {
             std::vector<uint8_t> data;
             std::vector<GifPacketRef> packets;
+            bool own = false; // STAR: a job's own run handed on as one piece (appendChunk): the game's work, see GifStage::ownQueued
         };
 
         struct GifStage
@@ -68,6 +69,7 @@ namespace ps2x::asyncvif
             std::deque<GifChunk> chunks;
             std::vector<GifChunk> spare;
             size_t queuedBytes = 0u;
+            size_t ownQueued = 0u; // STAR: chunks marked `own` that wait or are being processed
             bool busy = false;
             bool stop = false;
             GifChunk current;
@@ -136,6 +138,7 @@ namespace ps2x::asyncvif
         std::atomic<long long> s_jobStartNs{0};           // when the worker took the job it is at (a diagnostic's)
 
         // ---- STAR 2026-11-29: a frame's passes side by side (runtime/ps2_pass_helpers.h) ----
+        struct PassBatch;
         struct PassHelperThread
         {
             PassHelperSetup setup;
@@ -151,14 +154,115 @@ namespace ps2x::asyncvif
             size_t passIndex = 0;
             bool plain = false;
             uint32_t mxcsr = 0u, fbrst = 0u;
+            int slot = 0;                // the snapshot it starts from
+            // (a detached pass: the helper hands its packets on itself, when its number comes up)
+            PassBatch *batch = nullptr;
+            uint64_t seq = 0u;
+            long long startedNs = 0, dueNs = 0;
+            int number = 0;
             // the helper's own
             std::vector<Item> work;
             GifChunk out;
             double ms = 0.0;
         };
+
+        // ---- STAR 2026-11-30: detached passes (runtime/ps2_pass_helpers.h, setPassesDetached) ----
+        // One job's passes, handed to the clock thread with all they need.
+        struct PassBatch
+        {
+            std::vector<Item> work;           // the job's items, the plan's blanks zeroed
+            std::vector<FramePass> passes;
+            std::function<void(size_t, FramePass &)> beforePass;
+            std::vector<long long> starts, turns;
+            long long needNs = 0, restNs = 0, pushedNs = 0;
+            int slot = 0;
+            uint32_t mxcsr = 0u, fbrst = 0u;
+            bool plain = false;
+            uint64_t serial = 0u;
+            // (under Detached::mutex)
+            size_t next = 0;                  // the next pass to start
+            int out = 0;                      // passes started and not handed on yet (their helpers read this batch)
+            size_t run = 0, left = 0;
+            std::string info;
+        };
+        struct Detached
+        {
+            std::mutex mutex;
+            std::condition_variable cv;       // the clock's: a batch came, a helper is free again, cancel, stop
+            std::condition_variable handCv;   // helpers waiting for their number; the worker waiting for none to be out
+            std::deque<std::unique_ptr<PassBatch>> batches; // in the jobs' order
+            std::vector<std::unique_ptr<PassBatch>> spare;
+            std::vector<uint8_t> helperBusy;
+            bool slotBusy[kPassSnapshots] = {};
+            uint64_t nextSeq = 0u, handSeq = 0u; // started passes are numbered, and handed on in that order
+            uint64_t serial = 0u;
+            bool cancel = false, stop = false;
+            const char *cancelWhy = "";
+            std::string info;                 // lines of the batches done (takeDetachedInfo)
+            std::thread thread;
+        };
+        Detached s_detached;
+        std::atomic<int> s_detachedPending{0};            // passes handed to the clock and neither handed on nor left out
+        std::atomic<uint64_t> s_detachedRun{0u}, s_detachedLeft{0u};
+        // the worker's, for the job it plans (setPassesDetached)
+        bool s_detachWanted = false;
+        std::vector<long long> s_detachStarts, s_detachTurns;
+        long long s_detachNeedNs = 0, s_detachRestNs = 0;
+        std::atomic<double> s_livePassMs{0.0};            // the upper edge of what the last detached passes took on their helpers
+
+        long long steadyNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+        void handOnDetached(PassHelperThread &helper);
+
+        // A marker (ps2_async_vif.h, kFrameDoubleMagic) written straight into a chunk that is being gathered.
+        void sinkMarker(GifChunk &chunk, uint32_t kind, uint32_t id)
+        {
+            alignas(16) const uint64_t packet[4] = {0x1000000000008001ull, 0xEull, // one A+D register, EOP
+                                                    (static_cast<uint64_t>(kFrameDoubleMagic) << 32) | kind | (static_cast<uint64_t>(id & 0xFFFFFFu) << 8),
+                                                    0x0Full};
+            GifPacketRef ref;
+            ref.offset = static_cast<uint32_t>(chunk.data.size());
+            ref.size = static_cast<uint32_t>(sizeof(packet));
+            ref.mxcsr = _mm_getcsr();
+            ref.path = static_cast<int>(GifPathId::Path3); // (as the worker's own markers go)
+            const uint8_t *bytes = reinterpret_cast<const uint8_t *>(packet);
+            chunk.data.insert(chunk.data.end(), bytes, bytes + sizeof(packet));
+            chunk.packets.push_back(ref);
+        }
+
+        // A whole chunk gathered on any thread goes to the GIF stage as one piece. It does not touch the stage's open
+        // chunk (the worker's own: publishGif), so the worker must have nothing open there while others hand on.
+        void appendChunk(GifStage &stage, GifChunk &chunk, bool own)
+        {
+            if (chunk.packets.empty())
+                return;
+            GifChunk next;
+            {
+                std::unique_lock<std::mutex> lock(stage.mutex);
+                stage.idleCv.wait(lock, [&]
+                                  { return stage.queuedBytes < kMaxQueuedGifBytes; });
+                stage.queuedBytes += chunk.data.size();
+                chunk.own = own;
+                if (own)
+                    ++stage.ownQueued;
+                stage.chunks.push_back(std::move(chunk));
+                if (!stage.spare.empty())
+                {
+                    next = std::move(stage.spare.back());
+                    stage.spare.pop_back();
+                }
+            }
+            stage.workCv.notify_one();
+            chunk = std::move(next);
+            chunk.data.clear();
+            chunk.packets.clear();
+            chunk.own = false;
+        }
         std::vector<std::unique_ptr<PassHelperThread>> s_helpers; // filled once (setPassHelpers), read after s_helperCount says so
         std::atomic<int> s_helperCount{0};
-        std::function<void()> s_passSnapshot;
+        std::function<void(int)> s_passSnapshot;
         thread_local GifChunk *t_passSink = nullptr; // where this thread's GIF packets are gathered instead of going to the GIF stage
         std::atomic<uint64_t> s_runSerial{0u};
         thread_local uint64_t t_runSerial = 0u;       // passRunSerial
@@ -170,7 +274,7 @@ namespace ps2x::asyncvif
         struct PictureTime
         {
             uint32_t id = 0;
-            long long start = 0, ready = 0;
+            long long start = 0, ready = 0, handed = 0;
         };
         std::mutex s_pictureTimeMutex;
         PictureTime s_pictureTimes[128];
@@ -236,13 +340,15 @@ namespace ps2x::asyncvif
                 _mm_setcsr(helper.mxcsr);
                 t_fbrst = helper.fbrst;
                 t_runSerial = s_runSerial.fetch_add(1u, std::memory_order_relaxed) + 1u;
-                helper.setup.load();
+                helper.setup.load(helper.slot);
                 copyItems(helper.work, *helper.base);
                 if (!helper.plain)
                     for (size_t index = 0; index <= helper.passIndex && index < helper.passes->size(); ++index)
                         writePatches(helper.work, (*helper.passes)[index]);
                 helper.out.data.clear();
                 helper.out.packets.clear();
+                if (helper.batch)
+                    sinkMarker(helper.out, 7u, 0u); // a detached pass begins
                 t_passSink = &helper.out;
                 PS2Memory &memory = *helper.setup.memory;
                 for (Item &item : helper.work)
@@ -258,11 +364,257 @@ namespace ps2x::asyncvif
                     memory.m_gifArbiter->drain();
                 t_passSink = nullptr;
                 helper.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (helper.batch)
+                    handOnDetached(helper);
                 {
                     std::lock_guard<std::mutex> lock(helper.mutex);
                     helper.done = true;
                 }
                 helper.cv.notify_all();
+            }
+        }
+
+        // A batch whose passes are all started or left out and handed on: its line is kept, its snapshot is free
+        // again, and it goes back to the spares. (Detached::mutex held.)
+        void retireDetached(Detached &d)
+        {
+            while (!d.batches.empty())
+            {
+                PassBatch &batch = *d.batches.front();
+                if (batch.next < batch.passes.size() || batch.out != 0)
+                    break;
+                if (d.info.size() < 6000u)
+                {
+                    char text[96];
+                    std::snprintf(text, sizeof(text), "job %llu, pictures from %u: %zu passes planned", static_cast<unsigned long long>(batch.serial),
+                                  batch.passes.empty() || batch.passes[0].ids.empty() ? 0u : batch.passes[0].ids[0], batch.passes.size());
+                    d.info += text;
+                    d.info += batch.info;
+                    std::snprintf(text, sizeof(text), "; %zu run, %zu left out%c", batch.run, batch.left, 10);
+                    d.info += text;
+                }
+                s_passFrames.fetch_add(1u, std::memory_order_relaxed);
+                if (batch.left != 0u)
+                    s_passFramesCut.fetch_add(1u, std::memory_order_relaxed);
+                d.slotBusy[batch.slot] = false;
+                std::unique_ptr<PassBatch> done = std::move(d.batches.front());
+                d.batches.pop_front();
+                done->passes.clear();
+                done->beforePass = nullptr;
+                done->info.clear();
+                if (d.spare.size() < 4u)
+                    d.spare.push_back(std::move(done));
+            }
+        }
+
+        // The passes not started yet are left out. (Detached::mutex held.)
+        void leaveOutDetached(Detached &d, const char *why)
+        {
+            for (std::unique_ptr<PassBatch> &batch : d.batches)
+            {
+                const size_t rest = batch->passes.size() - batch->next;
+                if (rest == 0u)
+                    continue;
+                batch->next = batch->passes.size();
+                batch->left += rest;
+                batch->info += why;
+                s_detachedLeft.fetch_add(rest, std::memory_order_relaxed);
+                s_detachedPending.fetch_sub(static_cast<int>(rest), std::memory_order_acq_rel);
+            }
+            retireDetached(d);
+        }
+
+        // Whoever waits for the worker (sync, the vblank) looks again.
+        void wakeWorkerWaiters()
+        {
+            if (Worker *worker = s_worker.load())
+            {
+                {
+                    std::lock_guard<std::mutex> lock(worker->mutex);
+                }
+                worker->idleCv.notify_all();
+            }
+        }
+
+        // A helper, its detached pass run: the pictures' markers after the pass's packets, then the whole piece to
+        // the GIF stage when every pass started before this one has been handed on.
+        void handOnDetached(PassHelperThread &helper)
+        {
+            Detached &d = s_detached;
+            PassBatch &batch = *helper.batch;
+            const FramePass &pass = batch.passes[helper.passIndex];
+            for (size_t i = 0; i < pass.ids.size(); ++i)
+                sinkMarker(helper.out, i == 0 ? 1u : 2u, pass.ids[i]);
+            sinkMarker(helper.out, 8u, 0u); // the pass is over
+            Worker *worker = s_worker.load();
+            {
+                std::unique_lock<std::mutex> lock(d.mutex);
+                d.handCv.wait(lock, [&]
+                              { return d.handSeq == helper.seq; });
+            }
+            if (worker)
+                appendChunk(worker->gif, helper.out, false);
+            const long long now = steadyNs();
+            {
+                std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
+                for (const uint32_t id : pass.ids)
+                    if (PictureTime &entry = s_pictureTimes[id & 127u]; entry.id == id && entry.start != 0)
+                        entry.handed = now;
+            }
+            {
+                std::lock_guard<std::mutex> lock(d.mutex);
+                ++d.handSeq;
+                --batch.out;
+                ++batch.run;
+                char text[112];
+                std::snprintf(text, sizeof(text), "; pass %zu at +%.1f (%.1f late) took %.1f, on at +%.1f", helper.passIndex,
+                              static_cast<double>(helper.startedNs - batch.pushedNs) / 1e6, static_cast<double>(helper.startedNs - helper.dueNs) / 1e6,
+                              helper.ms, static_cast<double>(now - batch.pushedNs) / 1e6);
+                batch.info += text;
+                if (helper.ms < 50.0)
+                {
+                    const double before = s_passMs.load(std::memory_order_relaxed);
+                    s_passMs.store(before == 0.0 ? helper.ms : before + 0.1 * (helper.ms - before), std::memory_order_relaxed);
+                    const double edge = s_livePassMs.load(std::memory_order_relaxed);
+                    s_livePassMs.store(edge <= 0.0 ? helper.ms : edge + (helper.ms > edge ? 0.6 : 0.02) * (helper.ms - edge), std::memory_order_relaxed);
+                }
+                d.helperBusy[static_cast<size_t>(helper.number)] = 0u;
+                s_detachedRun.fetch_add(1u, std::memory_order_relaxed);
+                s_detachedPending.fetch_sub(1, std::memory_order_acq_rel);
+                retireDetached(d);
+            }
+            helper.batch = nullptr;
+            d.handCv.notify_all();
+            d.cv.notify_all();
+            wakeWorkerWaiters();
+        }
+
+        // The clock: starts each detached pass at its time on a free helper, in the passes' order.
+        void runPassClock()
+        {
+            ThreadNaming::SetCurrentThreadName("VUPassClock");
+            ThreadPriority::RaiseCurrentThread(ThreadPriority::Level::Highest);
+            Detached &d = s_detached;
+            std::unique_lock<std::mutex> lock(d.mutex);
+            for (;;)
+            {
+                if (d.stop)
+                    return;
+                if (d.cancel)
+                {
+                    leaveOutDetached(d, d.cancelWhy);
+                    d.cancel = false;
+                    lock.unlock();
+                    d.handCv.notify_all();
+                    wakeWorkerWaiters();
+                    lock.lock();
+                    continue;
+                }
+                PassBatch *batch = nullptr;
+                for (std::unique_ptr<PassBatch> &one : d.batches)
+                    if (one->next < one->passes.size())
+                    {
+                        batch = one.get();
+                        break;
+                    }
+                if (!batch)
+                {
+                    d.cv.wait(lock);
+                    continue;
+                }
+                const size_t index = batch->next;
+                // (its planned start, or earlier by what the last passes took: see setPassesDetached)
+                const long long due = std::min(batch->starts[index], batch->restNs > 0 ? batch->turns[index] - batch->restNs -
+                                                                                              static_cast<long long>(s_livePassMs.load(std::memory_order_relaxed) * 1e6)
+                                                                                        : batch->starts[index]);
+                long long now = steadyNs();
+                if (now < due)
+                {
+                    // To within half a millisecond asleep (a new batch, a cancel or a stop wakes it), the rest awake:
+                    // a pass that starts late has that much less time to be ready for its picture's turn.
+                    if (due - now > 600000ll)
+                    {
+                        d.cv.wait_for(lock, std::chrono::nanoseconds(due - now - 500000ll));
+                        continue;
+                    }
+                    lock.unlock();
+                    while (steadyNs() < due)
+                        std::this_thread::yield();
+                    lock.lock();
+                    if (d.stop || d.cancel)
+                        continue; // (only this thread moves `next` on: the batch is still there)
+                    now = steadyNs();
+                }
+                if (now + batch->needNs > batch->turns[index])
+                {
+                    // it could not be ready for its picture's turn any more
+                    ++batch->next;
+                    ++batch->left;
+                    char text[64];
+                    std::snprintf(text, sizeof(text), "; pass %zu left out (%.1f ms late)", index, static_cast<double>(now - due) / 1e6);
+                    batch->info += text;
+                    // PS2X_PASS_LEFT_LOG=1 (a diagnostic): each one, with what made it late
+                    static const bool leftLog = [] { const char *v = std::getenv("PS2X_PASS_LEFT_LOG"); return v && *v == '1'; }();
+                    if (leftLog)
+                    {
+                        size_t busy = 0;
+                        for (const uint8_t one : d.helperBusy)
+                            busy += one;
+                        std::fprintf(stderr, "[pass] job %llu pass %zu left out: %.1f ms after its start time, %.1f ms before its turn, %.1f ms after the job came; %zu of %zu helpers at work%c",
+                                     static_cast<unsigned long long>(batch->serial), index, static_cast<double>(now - due) / 1e6,
+                                     static_cast<double>(batch->turns[index] - now) / 1e6, static_cast<double>(now - batch->pushedNs) / 1e6, busy, d.helperBusy.size(), 10);
+                    }
+                    s_detachedLeft.fetch_add(1u, std::memory_order_relaxed);
+                    s_detachedPending.fetch_sub(1, std::memory_order_acq_rel);
+                    retireDetached(d);
+                    lock.unlock();
+                    d.handCv.notify_all();
+                    wakeWorkerWaiters();
+                    lock.lock();
+                    continue;
+                }
+                int free = -1;
+                for (size_t h = 0; h < d.helperBusy.size(); ++h)
+                    if (!d.helperBusy[h])
+                    {
+                        free = static_cast<int>(h);
+                        break;
+                    }
+                if (free < 0)
+                {
+                    d.cv.wait_for(lock, std::chrono::microseconds(300)); // (a helper says so when it is done)
+                    continue;
+                }
+                ++batch->next;
+                ++batch->out;
+                const uint64_t seq = d.nextSeq++;
+                d.helperBusy[static_cast<size_t>(free)] = 1u;
+                lock.unlock();
+                FramePass &pass = batch->passes[index];
+                if (batch->beforePass)
+                    batch->beforePass(index, pass); // the last-moment patches (the mouse)
+                const long long started = steadyNs();
+                for (const uint32_t id : pass.ids)
+                    notePictureStart(id, started);
+                PassHelperThread &helper = *s_helpers[static_cast<size_t>(free)];
+                {
+                    std::lock_guard<std::mutex> helperLock(helper.mutex);
+                    helper.base = &batch->work;
+                    helper.passes = &batch->passes;
+                    helper.passIndex = index;
+                    helper.plain = batch->plain;
+                    helper.mxcsr = batch->mxcsr;
+                    helper.fbrst = batch->fbrst;
+                    helper.slot = batch->slot;
+                    helper.batch = batch;
+                    helper.seq = seq;
+                    helper.startedNs = started;
+                    helper.dueNs = due;
+                    helper.done = false;
+                    helper.task = true;
+                }
+                helper.cv.notify_all();
+                lock.lock();
             }
         }
 
@@ -331,6 +683,9 @@ namespace ps2x::asyncvif
                 }
                 stage.idleCv.notify_all();
                 traceEvent('g', static_cast<uint32_t>(chunk.packets.size()));
+                // PS2X_GIF_CHUNK_LOG=<ms> (a diagnostic): the chunks this thread took longer over than that.
+                static const double chunkLog = [] { const char *v = std::getenv("PS2X_GIF_CHUNK_LOG"); return v && *v ? std::atof(v) : 0.0; }();
+                const long long chunkStart = chunkLog > 0.0 ? steadyNs() : 0;
                 for (const GifPacketRef &packet : chunk.packets)
                 {
                     _mm_setcsr(packet.mxcsr);
@@ -338,10 +693,33 @@ namespace ps2x::asyncvif
                     if (s_gifProcessor)
                         s_gifProcessor(chunk.data.data() + packet.offset, packet.size);
                 }
+                if (chunkLog > 0.0)
+                {
+                    const long long chunkEnd = steadyNs();
+                    static double sum = 0.0, most = 0.0;
+                    static uint64_t count = 0;
+                    const double ms = static_cast<double>(chunkEnd - chunkStart) / 1e6;
+                    if (chunk.data.size() > 100000u)
+                    {
+                        sum += ms;
+                        most = std::max(most, ms);
+                        if (++count % 2000u == 0u)
+                        {
+                            std::fprintf(stderr, "[gif] a large chunk takes %.2f ms on average, %.2f at most (of 2000)%c", sum / 2000.0, most, 10);
+                            sum = most = 0.0;
+                        }
+                    }
+                    if (ms > chunkLog)
+                        std::fprintf(stderr, "[gif] a chunk of %zu bytes (%zu packets%s) took %.2f ms, done at %.1f ms of the clock%c", chunk.data.size(),
+                                     chunk.packets.size(), chunk.own ? ", an own run" : "", ms, static_cast<double>(chunkEnd % 100000000000ll) / 1e6, 10);
+                }
                 g_gsTracePath = -1;
                 traceEvent('G');
                 {
                     std::lock_guard<std::mutex> lock(stage.mutex);
+                    if (chunk.own && stage.ownQueued != 0u)
+                        --stage.ownQueued;
+                    chunk.own = false;
                     if (stage.spare.size() < 8u)
                         stage.spare.push_back(std::move(chunk));
                     stage.busy = false;
@@ -478,6 +856,7 @@ namespace ps2x::asyncvif
                 s_currentJobNote = std::move(job.note);
                 s_sideBySide = false;
                 s_passStarts.clear();
+                s_detachWanted = false;
                 const bool haveHelpers = s_helperCount.load(std::memory_order_acquire) > 0;
                 if (haveHelpers)
                     t_runSerial = s_runSerial.fetch_add(1u, std::memory_order_relaxed) + 1u; // (passRunSerial: the run before this one in the GIF's order may have been a helper's)
@@ -503,13 +882,122 @@ namespace ps2x::asyncvif
                 static const bool passLog = std::getenv("PS2X_FRAME_DOUBLE_LOG") != nullptr;
                 static double ownMs = 0.0, passMs = 0.0, prepareMs = 0.0;
                 static uint64_t ownCount = 0, passCount = 0;
-                const auto t0 = Clock::now();
-                const uint32_t vifAtOwnStart = vifDigest(memory.vif1_regs);
                 // STAR 2026-11-24: the renderer is told where a run over a frame begins and ends (markers 5 and 6, with 3
                 // and 4 of the passes): a vsync that comes meanwhile waits for the end (pcsx2gs Bridge.cpp, Gif).
                 const bool framed = !plan.shown.empty() || !plan.passes.empty();
+                const bool hadPasses = !plan.passes.empty();
+                // STAR 2026-11-30: detached passes (runtime/ps2_pass_helpers.h, setPassesDetached).
+                Detached &detached = s_detached;
+                const bool detach = haveHelpers && s_detachWanted && hadPasses && s_detachStarts.size() == plan.passes.size();
+                const bool ownShown = !plan.shown.empty() || !plan.own.patches.empty();
+                bool passesOut = s_detachedPending.load(std::memory_order_acquire) > 0;
+                const auto waitNoneOut = [&](const char *leaveOutWhy)
+                {
+                    // The passes of earlier jobs are handed on first. With a reason: those not started are left out;
+                    // without: they run at their times (the last of them is due before this job's first picture).
+                    std::unique_lock<std::mutex> lock(detached.mutex);
+                    if (leaveOutWhy)
+                    {
+                        detached.cancel = true;
+                        detached.cancelWhy = leaveOutWhy;
+                        detached.cv.notify_all();
+                    }
+                    detached.handCv.wait(lock, [&]
+                                         { return s_detachedPending.load(std::memory_order_acquire) == 0 && !detached.cancel; });
+                };
+                if (passesOut && (hadPasses && !detach))
+                {
+                    waitNoneOut(" (passes of the worker's own followed)"); // (the two ways do not go together)
+                    passesOut = false;
+                }
+                std::unique_ptr<PassBatch> batch;
+                if (detach)
+                {
+                    int slot = -1;
+                    {
+                        std::lock_guard<std::mutex> lock(detached.mutex);
+                        for (int i = 0; i < kPassSnapshots; ++i)
+                            if (!detached.slotBusy[i])
+                            {
+                                slot = i;
+                                break;
+                            }
+                        if (slot >= 0)
+                        {
+                            detached.slotBusy[slot] = true;
+                            if (!detached.spare.empty())
+                            {
+                                batch = std::move(detached.spare.back());
+                                detached.spare.pop_back();
+                            }
+                        }
+                    }
+                    if (slot < 0)
+                    {
+                        // every snapshot is in use (the passes are far behind): the oldest go, and theirs with them
+                        waitNoneOut(" (no snapshot left)");
+                        passesOut = false;
+                        std::lock_guard<std::mutex> lock(detached.mutex);
+                        slot = 0;
+                        detached.slotBusy[0] = true;
+                    }
+                    if (!batch)
+                        batch = std::make_unique<PassBatch>();
+                    static const bool plain = std::getenv("PS2X_FRAME_DOUBLE_PLAIN") != nullptr;
+                    batch->slot = slot;
+                    batch->plain = plain;
+                    batch->mxcsr = job.mxcsr;
+                    batch->fbrst = job.fbrst;
+                    batch->next = 0;
+                    batch->out = 0;
+                    batch->run = batch->left = 0;
+                    batch->info.clear();
+                    s_passSnapshot(slot); // what this job's own run starts from
+                    copyItems(batch->work, job.items);
+                    for (const FrameBlank &blank : plan.blanks)
+                        if (blank.item < batch->work.size() && static_cast<size_t>(blank.offset) + blank.size <= batch->work[blank.item].data.size())
+                            std::memset(batch->work[blank.item].data.data() + blank.offset, 0, blank.size);
+                    batch->passes = std::move(plan.passes);
+                    plan.passes.clear();
+                    batch->beforePass = plan.beforePass;
+                    batch->starts = s_detachStarts;
+                    batch->turns = s_detachTurns;
+                    batch->needNs = s_detachNeedNs;
+                    batch->restNs = s_detachRestNs;
+                }
+                const auto pushBatch = [&]
+                {
+                    const int count = static_cast<int>(batch->passes.size());
+                    {
+                        std::lock_guard<std::mutex> lock(detached.mutex);
+                        batch->serial = ++detached.serial;
+                        batch->pushedNs = steadyNs();
+                        s_detachedPending.fetch_add(count, std::memory_order_acq_rel);
+                        detached.batches.push_back(std::move(batch));
+                    }
+                    detached.cv.notify_all();
+                };
+                // With passes out or coming, this job's own run is gathered and handed on as one piece: a pass's
+                // packets may reach the GIF stage at any moment, and must not land in the middle of it.
+                const bool sinkOwn = detach || passesOut;
+                static GifChunk ownChunk;
+                if (sinkOwn)
+                {
+                    publishGif(worker.gif); // (nothing of the worker's is left open there)
+                    ownChunk.data.clear();
+                    ownChunk.packets.clear();
+                }
+                if (detach && !ownShown)
+                    pushBatch(); // its first passes may start while the own run is at work
+                const auto t0 = Clock::now();
+                const uint32_t vifAtOwnStart = vifDigest(memory.vif1_regs);
+                if (sinkOwn)
+                    t_passSink = &ownChunk;
+                // (10: an own run that is no picture, its frame's pictures being all detached passes': the renderer
+                // leaves its draws out. PS2X_PASS_OWN_DRAWN=1, a test: drawn, and remembered at marker 9.)
+                static const bool ownDrawn = [] { const char *v = std::getenv("PS2X_PASS_OWN_DRAWN"); return v && *v == '1'; }();
                 if (framed)
-                    marker(5u, 0u);
+                    marker(detach && !ownShown && !ownDrawn ? 10u : 5u, 0u);
                 if (!plan.own.patches.empty())
                 {
                     // STAR: the own run with the frame doubler's patches (FramePlan::own)
@@ -527,14 +1015,14 @@ namespace ps2x::asyncvif
                 // had sent the rate down: after an F1 catch (the GS busy for a second and more) the user's rate
                 // "was reduced and did not seem to return". An own run with patches costs what a pass costs, so it
                 // stands in for one. And a run of over 50 ms is a stall of the renderer, not the work's time.
-                if (!plan.passes.empty() || !plan.own.patches.empty())
+                if (hadPasses || !plan.own.patches.empty())
                 {
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                     if (ms < 50.0)
                     {
                         const double before = s_ownMs.load(std::memory_order_relaxed);
                         s_ownMs.store(before == 0.0 ? ms : before + 0.1 * (ms - before), std::memory_order_relaxed);
-                        if (plan.passes.empty())
+                        if (!hadPasses)
                         {
                             const double pass = s_passMs.load(std::memory_order_relaxed);
                             s_passMs.store(pass == 0.0 ? ms : pass + 0.1 * (ms - pass), std::memory_order_relaxed);
@@ -568,10 +1056,23 @@ namespace ps2x::asyncvif
                 }
                 if (s_vu1ReaderReady.load(std::memory_order_acquire))
                     s_vu1Completed.store(s_vu1CycleReader() - s_extraVuCycles.load(std::memory_order_relaxed), std::memory_order_release);
+                if (sinkOwn && ownShown && s_detachedPending.load(std::memory_order_acquire) > 0)
+                    waitNoneOut(nullptr); // (this run is a picture: the pictures reach the renderer in their turns' order)
                 for (size_t i = 0; i < plan.shown.size(); ++i)
                     marker(i == 0 ? 1u : 2u, plan.shown[i]);
-                if (framed && plan.passes.empty())
+                if (detach)
+                    marker(9u, 0u); // the own run of a job with detached passes is over: its picture is remembered
+                else if (framed && plan.passes.empty())
                     marker(6u, 0u);
+                if (sinkOwn)
+                {
+                    if (memory.m_gifArbiter)
+                        memory.m_gifArbiter->drain();
+                    t_passSink = nullptr;
+                    appendChunk(worker.gif, ownChunk, true);
+                }
+                if (detach && ownShown)
+                    pushBatch();
                 if (!plan.passes.empty())
                 {
                     publishGif(worker.gif); // the game's own frame is on its way before the passes start
@@ -701,7 +1202,7 @@ namespace ps2x::asyncvif
                                     }
                                     if (!snapshotTaken)
                                     {
-                                        s_passSnapshot();
+                                        s_passSnapshot(0);
                                         snapshotTaken = true;
                                         s_passInfo += ", on the helpers";
                                     }
@@ -716,6 +1217,8 @@ namespace ps2x::asyncvif
                                         helper.plain = plain;
                                         helper.mxcsr = job.mxcsr;
                                         helper.fbrst = job.fbrst;
+                                        helper.slot = 0;
+                                        helper.batch = nullptr;
                                         helper.done = false;
                                         helper.task = true;
                                     }
@@ -926,6 +1429,8 @@ namespace ps2x::asyncvif
         if (!worker || worker->memory != &memory || t_onWorker)
             return false;
         std::lock_guard<std::mutex> lock(worker->mutex);
+        if (!worker->busy && worker->jobs.empty() && s_detachedPending.load(std::memory_order_acquire) > 0)
+            return true; // (detached passes: the worker itself is at rest)
         return worker->busy && worker->background && worker->jobs.empty();
     }
 
@@ -966,7 +1471,7 @@ namespace ps2x::asyncvif
         return wanted;
     }
 
-    void setPassHelpers(std::function<void()> snapshot, std::vector<PassHelperSetup> helpers)
+    void setPassHelpers(std::function<void(int)> snapshot, std::vector<PassHelperSetup> helpers)
     {
         std::lock_guard<std::mutex> lock(s_bindMutex);
         if (!s_helpers.empty() || helpers.empty() || !snapshot)
@@ -977,14 +1482,50 @@ namespace ps2x::asyncvif
         {
             auto helper = std::make_unique<PassHelperThread>();
             helper->setup = std::move(setup);
+            helper->number = number;
             PassHelperThread *raw = helper.get();
             const int its = ++number;
             helper->thread = std::thread([raw, its]
                                          { runPassHelper(*raw, its); });
             s_helpers.push_back(std::move(helper));
         }
+        {
+            std::lock_guard<std::mutex> detachedLock(s_detached.mutex);
+            s_detached.helperBusy.assign(s_helpers.size(), 0u);
+        }
+        s_detached.thread = std::thread([]
+                                        { runPassClock(); });
         s_helperCount.store(static_cast<int>(s_helpers.size()), std::memory_order_release);
         std::fprintf(stderr, "[mtvu] %zu helper threads for a frame's extra passes%c", s_helpers.size(), 10);
+    }
+
+    bool passesDetachable()
+    {
+        static const bool on = [] { const char *v = std::getenv("PS2X_PASS_DETACH"); return !(v && *v == '0'); }();
+        return on && s_helperCount.load(std::memory_order_acquire) > 0;
+    }
+
+    void setPassesDetached(const long long *startNs, const long long *turnNs, size_t count, long long leastNeedNs, long long restNs)
+    {
+        s_detachWanted = passesDetachable() && count != 0u;
+        s_detachStarts.assign(startNs, startNs + count);
+        s_detachTurns.assign(turnNs, turnNs + count);
+        s_detachNeedNs = leastNeedNs;
+        s_detachRestNs = restNs;
+    }
+
+    void detachedPassCounts(uint64_t &run, uint64_t &left)
+    {
+        run = s_detachedRun.load(std::memory_order_relaxed);
+        left = s_detachedLeft.load(std::memory_order_relaxed);
+    }
+
+    std::string takeDetachedInfo()
+    {
+        std::string out;
+        std::lock_guard<std::mutex> lock(s_detached.mutex);
+        out.swap(s_detached.info);
+        return out;
     }
 
     int passHelpers()
@@ -1021,7 +1562,7 @@ namespace ps2x::asyncvif
     void notePictureStart(uint32_t id, long long startNs)
     {
         std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
-        s_pictureTimes[id & 127u] = {id, startNs, 0};
+        s_pictureTimes[id & 127u] = {id, startNs, 0, 0};
     }
 
     void notePictureReady(uint32_t id, long long readyNs)
@@ -1041,6 +1582,13 @@ namespace ps2x::asyncvif
         startNs = entry.start;
         readyNs = entry.ready;
         return true;
+    }
+
+    long long pictureHandedNs(uint32_t id)
+    {
+        std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
+        const PictureTime &entry = s_pictureTimes[id & 127u];
+        return entry.id == id ? entry.handed : 0;
     }
 
     void setDefaultEnabled(bool value)
@@ -1359,9 +1907,13 @@ namespace ps2x::asyncvif
                 return false; // only extra passes are in the pipeline
         }
         std::lock_guard<std::mutex> lock(worker->gif.mutex);
-        if (worker->gif.busy || !worker->gif.chunks.empty())
+        // STAR 2026-11-30: with detached passes out, the GIF stage is the game's business only while it holds a
+        // job's own run (handed on as one piece: GifStage::ownQueued); the passes' pieces are not.
+        const bool busy = s_detachedPending.load(std::memory_order_acquire) > 0 ? worker->gif.ownQueued != 0u
+                                                                                 : worker->gif.busy || !worker->gif.chunks.empty();
+        if (busy)
             s_busyReason.store(5, std::memory_order_relaxed);
-        return worker->gif.busy || !worker->gif.chunks.empty();
+        return busy;
     }
 
     int lastBusyReason()
@@ -1402,7 +1954,8 @@ namespace ps2x::asyncvif
         {
             GifStage &stage = worker->gif;
             std::unique_lock<std::mutex> lock(stage.mutex);
-            if (!stage.idleCv.wait_until(lock, deadline, [&] { return stage.chunks.empty() && !stage.busy; }))
+            if (!stage.idleCv.wait_until(lock, deadline, [&]
+                                         { return s_detachedPending.load(std::memory_order_acquire) > 0 ? stage.ownQueued == 0u : stage.chunks.empty() && !stage.busy; }))
                 return true;
         }
         return pipelineBusy(memory);
@@ -1491,6 +2044,7 @@ namespace ps2x::asyncvif
         const auto syncStart = syncLog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         const auto diagStart = std::chrono::steady_clock::now();
         bool sawBackground = false;
+        bool ownPieceOnly = false;
         {
             std::unique_lock<std::mutex> lock(worker->mutex);
             sawBackground = worker->background;
@@ -1507,11 +2061,14 @@ namespace ps2x::asyncvif
                     traceEvent('w');
                     return;
                 }
+                // (detached passes out: of the GIF stage's work only the own run's piece is waited for, below)
+                ownPieceOnly = s_detachedPending.load(std::memory_order_acquire) > 0;
             }
             else
             {
                 // The worker stops after the pass it is in: the caller needs it at rest. Checked again whenever the
                 // worker's state changes, so a wait that began during the game's own run cancels the passes after it.
+                // Detached passes: those not started are left out, the rest is waited for.
                 worker->idleCv.wait(lock, [&]
                                     {
                                         if (worker->background)
@@ -1519,14 +2076,23 @@ namespace ps2x::asyncvif
                                             sawBackground = true;
                                             s_cancelPasses.store(true, std::memory_order_release);
                                         }
-                                        return worker->jobs.empty() && !worker->busy; });
+                                        if (s_detachedPending.load(std::memory_order_acquire) > 0)
+                                        {
+                                            sawBackground = true;
+                                            // (the worker's mutex, then the clock's: never the other way round)
+                                            std::lock_guard<std::mutex> detachedLock(s_detached.mutex);
+                                            s_detached.cancel = true;
+                                            s_detached.cancelWhy = " (the game waited for the worker)";
+                                            s_detached.cv.notify_all();
+                                        }
+                                        return worker->jobs.empty() && !worker->busy && s_detachedPending.load(std::memory_order_acquire) == 0; });
             }
         }
         {
             GifStage &stage = worker->gif;
             std::unique_lock<std::mutex> lock(stage.mutex);
             stage.idleCv.wait(lock, [&]
-                              { return stage.chunks.empty() && !stage.busy; });
+                              { return ownPieceOnly ? stage.ownQueued == 0u : stage.chunks.empty() && !stage.busy; });
         }
         diagWaited(2, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - diagStart).count());
         {
@@ -1587,6 +2153,15 @@ namespace ps2x::asyncvif
         worker->workCv.notify_all();
         if (worker->thread.joinable())
             worker->thread.join();
+        if (s_detached.thread.joinable()) // (the clock of the detached passes: what it has not started is dropped)
+        {
+            {
+                std::lock_guard<std::mutex> lock(s_detached.mutex);
+                s_detached.stop = true;
+            }
+            s_detached.cv.notify_all();
+            s_detached.thread.join();
+        }
         if (s_helperCount.exchange(0, std::memory_order_acq_rel) > 0)
             for (auto &helper : s_helpers) // (the worker, which gave them their tasks, is gone)
             {

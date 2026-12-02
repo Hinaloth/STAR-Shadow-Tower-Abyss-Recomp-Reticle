@@ -391,7 +391,8 @@ the camera and every object moved part of the way from the previous frame to thi
   - When: whenever there are helpers and two passes or more in a frame (a 60 Hz screen at 30 frames has one:
     as before, on the worker). How many helpers: half the PC's logical cores less one, 8 at most; 2 with six or
     seven cores, none below (`PS2X_PASS_THREADS=<n>`, 0 = the old way).
-  - Each pass starts a spacing after the one before: as late as leaves all of them done at 95% of the frame's
+  - (From here to "Detached passes": the timing of 0.9.2, kept as `PS2X_PASS_DETACH=0`.) Each pass starts a spacing
+    after the one before: as late as leaves all of them done at 95% of the frame's
     time, no more than a picture's time apart. A pass that starts later takes the mouse later (`lateCamera`'s
     lead): with 80% the lead in the hub was 32.5 ms against 26.6 on the worker alone; with 95% it is 28.3.
   - Checked: `PS2X_PASS_VERIFY=1` runs every pass on the worker as well and compares the GIF packets (thousands
@@ -420,12 +421,82 @@ the camera and every object moved part of the way from the previous frame to thi
   - The last pass's limit is counted from when the game handed the job over (`currentJobQueuedNs`), not from when
     the worker got to it: it starts no later than 95% of a frame's time less 1.2 passes and a millisecond after
     that. With less room the next job was there first in 11 frames of 400 in the heavy place.
-  - **What is left of the lead** is the own run's wait: its time, the room, and up to a refresh (the frame's
-    arrival does not fall on the screen's refreshes). Getting below that means not showing the own run at all
-    (every picture a pass that starts when it likes): then the last passes of a frame overlap the next frame's
-    own run, which needs the hand-over to the GIF stage ordered by something else than the worker (its own
-    run's packets held until the frame before's last pass is in), and the renderer does a sixth run a frame.
-    Reckoned: a lead of 13 to 15 ms in the hub, 9 to 12 in light places. Not done.
+  - **What was left of the lead** was the own run's wait: its time, the room, and up to a refresh (the frame's
+    arrival does not fall on the screen's refreshes). Everything in this block up to here is the timing of
+    0.9.2, and still the way with `PS2X_PASS_DETACH=0`.
+- **Detached passes (since 2026-11-30; `runtime/ps2_pass_helpers.h`, `setPassesDetached`).** No picture is the
+  own run's any more and no pass is tied to its frame: every picture of a frame is a pass on a helper that starts
+  one and the same wait before its picture's turn, also the frame's last ones, which now run while the game's next
+  frame is already being worked on. That wait is all the mouse's lead is made of (plus 1.5 ms): 13.1 ms in the hub
+  where 0.9.2 had 22.1, 11.1 in the cave (19.6), 14.0 in the heavy place (25.7), at 144 pictures a second.
+  - **Who does what.** The worker takes the snapshot of VIF1 and VU1 BEFORE the job's own run (the state that run
+    itself starts from; four snapshots by number, one per frame at work), copies the job's items, and hands
+    both with the passes to a clock thread; then it does the own run and is free for the next job. The clock
+    starts each pass at its time on a free helper (asleep until half a millisecond before, awake for the rest),
+    calls `FramePlan::beforePass` right before (the mouse: `lateCamera`), in the passes' order across frames. A
+    helper hands its pass's packets to the GIF stage itself, as one piece with the pictures' markers in it, when
+    its number comes up (passes are numbered as they start).
+  - **Pieces must not mix.** While passes are out or coming, the job's own run is gathered too and handed on as
+    one piece (before: streamed 32 KB at a time while it ran; a pass's piece in the middle of it would change
+    the GS's registers and texture memory under it). A job with nothing to do with passes while none are out
+    streams as ever.
+  - **The own run is not drawn.** Its piece starts with marker 10 where it started with 5: the renderer leaves
+    out every draw until the run's end (`s_skip_own_run` in GSRendererHW.cpp; texture uploads and register writes
+    are done, they are the state the next thing starts from). Nobody sees that picture, it was a sixth run over
+    the scene in every frame, and the frame buffers now hold the last passes' pictures. `PS2X_PASS_OWN_DRAWN=1`
+    draws it, and then markers 9 and 8 keep the game's own pictures in the two frame buffers (remembered by the
+    buffer's place after the own run, put back after each pass: a frame's last passes come after the NEXT frame's
+    own run, which went into the other buffer).
+  - **Where the own run IS a picture** (nothing moved in the frame; a camera cut; the self-test): the worker holds
+    that piece back until the passes still out from the frames before are handed on (they run at their times;
+    the last is due before this frame's first picture), because the renderer's queue of kept pictures takes them
+    in the order of their turns.
+  - **The game's waits.** For `sync`, `pipelineBusy` and the vblank the worker is at rest once the own run is
+    handed on. Of the GIF stage's work only an own run's piece counts as the game's while passes are out
+    (`GifStage::ownQueued`). A full `sync` (a save state, a GS register write that is not the display's) has the
+    passes not started yet left out and waits for the ones at work.
+  - **The wait** (frame_double.cpp, where the passes' starts are planned): the upper edge of what a pass takes on
+    its helper, plus the upper edge of the rest until its picture is ready in the renderer, plus a cushion. The
+    edges go up quickly and come down a fiftieth with each picture. A single picture whose rest lies far above
+    its edge does not move it (see the stalls below). The clock keeps its own edge of the passes' times, which it
+    knows a frame sooner than the planner, and starts a pass earlier than planned when that says so: where the
+    view turns towards more of the scene the passes take longer from one to the next (the heavy place, turning:
+    14 pictures of 4640 too late without it, 1 with it).
+  - **The cushion goes by the screen** (2 ms at 144 Hz, 1 at 120 and below, 3 at 240): see the next point for
+    why a slower screen forgives more.
+  - **The rate chooser** asks of detached passes only that the helpers can take them (a pass's time and a third
+    against a picture's time and the number of helpers), not that a frame's work fits in a frame.
+  - **The frame's first picture can no longer be the own run's**, so the margin (from the frame's arrival to
+    its first picture's turn) is the wait and half a millisecond, with a controller as with the mouse. For a
+    controller that is about what it was (own run, 1.2 passes and 5 ms).
+  - Checked: self-test 1 in the cave and the heavy place, 4:3 and widescreen (every pass placed at the frame's own
+    state equals the game's own picture: 0 different of 230 to 240); the mouse play regression equal to the
+    release's; a controller's turn 3 and 4 uneven hand-overs of 2070 (0.9.2: 3 to 9); save states loaded in the
+    middle of play, three times over; the game's menu opened and closed while turning; pretend 60 and 240 Hz;
+    two helpers; none (`PS2X_PASS_THREADS=0`, the worker alone: as before).
+  - With fast turns the pictures now run further ahead of what the game chose its scenery for (a shorter lead is
+    more of the mouse's movement the game has not seen): the margins of the "in view" test are used up sooner.
+- **On a real screen (three short visible runs, 144 Hz, `PS2X_PRESENT_STATS` + `tools/pacedelay.py`).**
+  - A picture is planned to be handed to Windows a millisecond after a refresh and shows at the next. Handed over
+    later it still shows there up to a point: presents 1.25, 1.74 and 2.98 ms after their time did, one 1.19 ms
+    after did not (the graphics card gets the picture's draws with the present and has them still to do). One
+    that misses shows a refresh late, and since every present stays for its hold, so does every picture after it,
+    until one is left out to pull the row back (`KeptSlipFix`).
+  - So a picture that would be presented later than 5 ms before its refresh is left out instead
+    (`PresentPoll`; `PS2X_PCSX2_KEPT_LATE_OUT=0`, `PS2X_PCSX2_KEPT_LATE_GUARD_MS`): the same one picture, and no
+    late row. In the pace log: `x`.
+  - Rows also go late with every present handed over in good time, in 0.9.2's timing as well (once in 16 s there,
+    the pictures ready 10 ms early): something outside the program. A late row is now pulled back after a
+    sixteenth of a second (six refreshes at least) instead of a quarter (`PS2X_PCSX2_KEPT_SLIP_WAIT_MS`): 12
+    pictures late where it was 40. Of 2400 pictures 1.4% were a refresh late in the last run; 0.9.2's timing in
+    the same test: 1.8%.
+- **The renderer's thread stands still for 3 to 10 ms about once a second on the user's PC** (`PS2X_GS_OP_LOG=3`
+  prints every operation over 3 ms: always a single small draw packet). Not the GIF thread
+  (`PS2X_GIF_CHUNK_LOG`), not a wait for the graphics card's fences (`PS2X_VK_WAIT_LOG`), not there with
+  Direct3D 11 (`PS2X_PCSX2_API=d3d11`), and at the same phase of the PC's clock in runs minutes apart: so not
+  something this program times, but something else on the PC that meets the Vulkan driver once a second (the PC
+  runs several programs that read the graphics card's sensors). Not found out further. These stalls are what
+  makes a picture late now and then; 0.9.2 had 10 ms of slack that hid them.
 - **A write to a display register waits for the game's own run only (`gsPrivWriteOwnOnly`, ps2_memory.cpp).** The
   game sets its display (sceGsPutDispEnv) at the vblank where it swaps buffers, 27 to 33 ms after it handed the
   frame over. That write waited for the worker to be at rest: a pass not begun by then was given up ("the game

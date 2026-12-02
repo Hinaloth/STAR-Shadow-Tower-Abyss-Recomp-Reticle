@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include <chrono>
 #include "GS/GS.h"
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
@@ -1316,8 +1317,25 @@ void GSDeviceVK::ScanForCommandBufferCompletion()
 
 void GSDeviceVK::WaitForCommandBufferCompletion(u32 index)
 {
+	// pcsx2gs (STAR, a diagnostic): PS2X_VK_WAIT_LOG=<ms> prints the waits for the GPU that took longer than that,
+	// with how far the command buffer waited for lies behind the one being recorded.
+	static const double s_wait_log = [] {
+		const char* value = std::getenv("PS2X_VK_WAIT_LOG");
+		return (value && *value) ? std::atof(value) : 0.0;
+	}();
+	const auto wait_start = s_wait_log > 0.0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	// Wait for this command buffer to be completed.
 	const VkResult res = vkWaitForFences(m_device, 1, &m_frame_resources[index].fence, VK_TRUE, UINT64_MAX);
+	if (s_wait_log > 0.0)
+	{
+		const auto wait_end = std::chrono::steady_clock::now();
+		const double ms = std::chrono::duration<double, std::milli>(wait_end - wait_start).count();
+		if (ms > s_wait_log)
+			std::fprintf(stderr, "[vk-wait] waited %.2f ms for command buffer %u (the one in the making is %u of %u; fence %llu, completed before %llu), done at %.1f ms of the clock%c",
+				ms, index, m_current_frame, static_cast<u32>(NUM_COMMAND_BUFFERS), static_cast<unsigned long long>(m_frame_resources[index].fence_counter),
+				static_cast<unsigned long long>(m_completed_fence_counter),
+				static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(wait_end.time_since_epoch()).count() % 100000000000ll) / 1e6, 10);
+	}
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkWaitForFences failed: ");

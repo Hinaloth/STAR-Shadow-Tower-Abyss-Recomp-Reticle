@@ -463,6 +463,27 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
         const uint32_t length = readAt<uint32_t>(data + offset + 1u);
         const uint8_t *payload = data + offset + 5u;
         offset += 5u + length;
+        // PS2X_GS_OP_LOG=<ms> (STAR, a diagnostic): the operations this thread took longer over than that.
+        static const double opLog = [] { const char *v = std::getenv("PS2X_GS_OP_LOG"); return v && *v ? std::atof(v) : 0.0; }();
+        struct OpSpan
+        {
+            int op;
+            uint32_t length;
+            std::chrono::steady_clock::time_point from;
+            double *poll;
+            ~OpSpan()
+            {
+                if (opLog <= 0.0)
+                    return;
+                const auto now = std::chrono::steady_clock::now();
+                const double ms = std::chrono::duration<double, std::milli>(now - from).count();
+                if (ms > opLog)
+                    std::fprintf(stderr, "[gs-op] operation %d (%u bytes) took %.2f ms (of that the present poll %.2f), done at %.1f ms of the clock%c", op, length, ms,
+                                 *poll, static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count() % 100000000000ll) / 1e6, 10);
+            }
+        };
+        double pollMs = 0.0;
+        const OpSpan span{static_cast<int>(op), length, opLog > 0.0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}, &pollMs};
         switch (op)
         {
         case Op::Mxcsr:
@@ -531,7 +552,14 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
                 if (high == ps2x::asyncvif::kFrameDoubleMagic && payload[24] == 0x0Fu && ((low & 0xFFu) == 1u || (low & 0xFFu) == 2u))
                     ps2x::asyncvif::notePictureReady(low >> 8, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
             }
-            m_inner->PresentPoll(); // a picture whose time has come is not kept waiting behind the rest of the chunk
+            if (opLog > 0.0)
+            {
+                const auto p0 = std::chrono::steady_clock::now();
+                m_inner->PresentPoll();
+                pollMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
+            }
+            else
+                m_inner->PresentPoll(); // a picture whose time has come is not kept waiting behind the rest of the chunk
             break;
         case Op::VSync:
             m_inner->VSync(readAt<GSVSyncRegs>(payload));
@@ -686,14 +714,15 @@ void GSThreadedBackend::RawGif(const uint8_t *data, uint32_t sizeBytes)
     // frame without passes: its only run) for the next vsync, up to a field later: that picture reached the screen up
     // to 12 ms after its turn, and on a real screen the whole row of pictures then stood a refresh late until one was
     // left out to bring it back (the user: "struggling to keep up with in-between frames", F1 catches of 2026-11-27).
-    // PS2X_GS_MARKER_PUBLISH=0: as before.
+    // PS2X_GS_MARKER_PUBLISH=0: as before. (STAR 2026-11-30: and 8 and 9, which end a detached pass and the own run of
+    // a frame that has such passes: runtime/ps2_pass_helpers.h.)
     if (data && sizeBytes == 32u)
     {
         uint32_t low = 0u, high = 0u;
         std::memcpy(&low, data + 16u, sizeof(low));
         std::memcpy(&high, data + 20u, sizeof(high));
         const uint32_t kind = low & 0xFFu;
-        if (high == ps2x::asyncvif::kFrameDoubleMagic && data[24] == 0x0Fu && (kind == 1u || kind == 4u || kind == 6u))
+        if (high == ps2x::asyncvif::kFrameDoubleMagic && data[24] == 0x0Fu && (kind == 1u || kind == 4u || kind == 6u || kind == 8u || kind == 9u))
         {
             static const bool on = []
             { const char *v = std::getenv("PS2X_GS_MARKER_PUBLISH"); return !(v && *v == '0'); }();

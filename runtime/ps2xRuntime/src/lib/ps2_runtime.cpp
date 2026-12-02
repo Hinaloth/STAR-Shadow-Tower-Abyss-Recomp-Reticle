@@ -1109,8 +1109,8 @@ namespace
 }
 
 // STAR 2026-11-29: the extra passes' helpers (runtime/ps2_pass_helpers.h). Each has a VIF1 and VU1 state of its own;
-// before a frame's passes the worker copies the game's (as its own run of the frame left them) into s_passStart, and
-// each helper takes that as its state before its pass.
+// before a frame's passes the worker copies the game's into one of s_passStarts (as its own run of the frame left
+// them, or, for detached passes, as that run found them), and each helper takes that as its state before its pass.
 namespace
 {
     struct PassHelper
@@ -1132,11 +1132,11 @@ namespace
         std::unique_ptr<VU1Interpreter> vu;
     };
     std::vector<std::unique_ptr<PassHelper>> s_passHelpers;
-    std::unique_ptr<PassStart> s_passStart;
+    std::unique_ptr<PassStart> s_passStarts[ps2x::asyncvif::kPassSnapshots];
 
-    void loadPassStart(PassHelper &helper)
+    void loadPassStart(PassHelper &helper, int slot)
     {
-        const PassStart &start = *s_passStart;
+        const PassStart &start = *s_passStarts[slot];
         PS2Memory &memory = *helper.memory;
         memory.vif1_regs = start.vif;
         std::memcpy(memory.m_vu1Data, start.vuData, PS2_VU1_DATA_SIZE);
@@ -1278,15 +1278,16 @@ bool PS2Runtime::syncCoreSubsystems()
                                                               m_gs, helper->memory, top, itop, kVu1Slice);
                                                     vu1ProfileNote(vu1Pc, true, profileStart, vu.state().cycles - vu1Start);
                                                     finishVu1Program(vu, *helper->memory, m_gs, top, itop, "MSCNT", vu1Pc, vu1Start); });
-            setups.push_back({helper->memory, [helper] { loadPassStart(*helper); }});
+            setups.push_back({helper->memory, [helper](int slot) { loadPassStart(*helper, slot); }});
             s_passHelpers.push_back(std::move(made));
         }
         if (!setups.empty())
         {
-            s_passStart = std::make_unique<PassStart>();
-            ps2x::asyncvif::setPassHelpers([this]
+            for (std::unique_ptr<PassStart> &start : s_passStarts)
+                start = std::make_unique<PassStart>();
+            ps2x::asyncvif::setPassHelpers([this](int slot)
                                            {
-                                               PassStart &start = *s_passStart;
+                                               PassStart &start = *s_passStarts[slot];
                                                start.vif = m_memory.vif1_regs;
                                                std::memcpy(start.vuData, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE);
                                                std::memcpy(start.vuCode, m_memory.getVU1Code(), PS2_VU1_CODE_SIZE);

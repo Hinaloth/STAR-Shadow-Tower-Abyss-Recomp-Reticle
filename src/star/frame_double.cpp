@@ -16,6 +16,7 @@ namespace ps2x::asyncvif
 }
 
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <iterator>
 #include <algorithm>
@@ -560,22 +561,36 @@ namespace star
             // Where the frame before's limits ended (at t = 1), for the yaw and the pitch: this frame's begin there.
             double beforeLow[2] = {0.0, 0.0}, beforeHigh[2] = {0.0, 0.0};
             bool before = false;
-            // The amount the picture before was turned on by (yaw, pitch) and its turn on screen: the next one's may
-            // not grow faster than kLiveGrowth (lateCamera).
-            double lastOn[2] = {0.0, 0.0};
-            long long lastShown = 0;
+            // The frame does not follow the one before it: at its first picture the running amounts (LateRun) start
+            // from nothing. `begun`: that picture has been (under LateRun's mutex).
+            bool fresh = false, begun = false;
             bool ownFirst = false;         // passes[0] is the game's own run (FramePlan::own), the plan's passes follow
             Mat4 inverse{};                // of the frame's own camera
             std::vector<Mat4> originals;   // the frame's camera matrices, in the order of a pass's first patches
             std::vector<LatePass> passes;
+        };
+        // STAR 2026-11-30: one of these per frame, made by the worker when it plans the frame (prepare) and held by
+        // the frame's passes (FramePlan::beforePass). It was one for all frames while a frame's passes were over
+        // before the next frame was planned; a frame's last passes now run after that (detached passes,
+        // runtime/ps2_pass_helpers.h), on another thread.
+        std::shared_ptr<LateLook> g_lateFrame; // the frame planned last (the worker's)
+        // What runs on from picture to picture, across frames (lateCamera, on whichever thread starts the passes; the
+        // worker's prepare reads and resets the measures).
+        struct LateRun
+        {
+            std::mutex mutex;
+            // The amount the picture before was turned on by (yaw, pitch) and its turn on screen: the next one's may
+            // not grow faster than kLiveGrowth (lateCamera).
+            double lastOn[2] = {0.0, 0.0};
+            long long lastShown = 0;
             double leadMs = 25.0;          // the mouse is taken as it was this long before a picture's turn
-            double frameGapMs = 0.0;       // the longest wait, from a pass's start to its turn, in the frame at work
-            double frameAhead = 0.0;       // the furthest a picture of that frame was turned past the game's camera, radians
+            double frameGapMs = 0.0;       // the longest wait, from a pass's start to its turn, since the last frame was planned
+            double frameAhead = 0.0;       // the furthest a picture was turned past the game's camera since then, radians
             bool fixedLead = false;
             bool log = false;
             uint64_t frames = 0;
         };
-        LateLook g_late; // the worker's
+        LateRun g_run;
 
         // STAR 2026-11-24, the flight recorder. While the user's "keep the last pictures" setting is on, a record of
         // each of the last 400 game frames is kept: its pictures' ids and time fractions, the cameras, every object
@@ -653,6 +668,10 @@ namespace star
             // after the other they do not fit in the frame's time. What the choice goes by, kept from where the
             // rate is chosen to where the frame's pictures are known:
             bool side = false;
+            // STAR 2026-11-30: or detached (setPassesDetached): every picture of a frame a pass on a helper, started
+            // `waitMs` before its picture's turn; the game's own run is no picture and waits for none of them.
+            bool detach = false;
+            double waitMs = 0.0;
             double planOwnMs = 0.0, planPassMs = 0.0, planFrameMs = 0.0, planPerFrame = 0.0;
             bool planOwnIsPicture = false;
             int planHelpers = 0;
@@ -660,6 +679,7 @@ namespace star
             // Room in a pass's timing beyond what the last ones took: a sleep that ends late, the hand-over of the
             // finished picture a millisecond after its refresh on the other side (STAR_PASS_CUSHION_MS).
             double cushionMs = 2.0;
+            bool cushionFixed = false;      // STAR_PASS_CUSHION_MS given
             // On the helpers, from the own run's end to the frame's first refresh: the renderer's work on the own run's
             // packets, a run longer than the last ones; and the first pass, which cannot start before the own run's
             // end, has its picture due a refresh after that. Every millisecond here is one on the mouse's lead.
@@ -677,6 +697,11 @@ namespace star
             };
             std::deque<Sent> sent;
             double needMs = 0.0, needOffMs = 0.0;
+            // And the upper edges of those times' two parts, up quickly and down slowly (for the detached passes, which
+            // all start this long, and the cushion, before their turns): the pass on its helper, and the rest (the
+            // hand-over and the renderer's thread). `restOver`: pictures in a row whose rest lay far above its edge.
+            double passTopMs = 0.0, restTopMs = 0.0;
+            int restOver = 0;
             // The longest wait from a run's start to its picture's turn among the pictures that cannot choose their
             // start: the own run's (it starts when the frame arrives) and the passes held to this frame's time. It
             // rises quickly and falls slowly, like the mouse's lead that follows it.
@@ -692,38 +717,41 @@ namespace star
         // game frame; the rest of it, and what the mouse has done since the game last looked, is added here. The lead
         // is the same for every picture (the longest wait any of them has between being drawn and being shown: the
         // frame's last one), so that the pictures show the mouse's movement at an even pace.
-        void lateCamera(size_t index, ps2x::asyncvif::FramePass &pass);
-        void lateCameraOwn(ps2x::asyncvif::FramePass &own)
+        // (`frame`: the pass's frame. `own`: the pass is the game's own run, passes[0] of a frame with ownFirst.)
+        void lateCamera(LateLook &frame, size_t index, ps2x::asyncvif::FramePass &pass, bool own)
         {
-            g_late.ownFirst = false; // (for this call: the own run is passes[0])
-            lateCamera(0u, own);
-            g_late.ownFirst = true;
-        }
-
-        void lateCamera(size_t index, ps2x::asyncvif::FramePass &pass)
-        {
-            LateLook &late = g_late;
-            if (late.ownFirst)
+            if (frame.ownFirst && !own)
                 ++index;
-            if (index >= late.passes.size())
+            if (index >= frame.passes.size())
                 return;
-            const LatePass &info = late.passes[index];
+            LateRun &late = g_run;
+            std::lock_guard<std::mutex> lock(late.mutex);
+            if (!frame.begun)
+            {
+                frame.begun = true;
+                if (frame.fresh)
+                {
+                    late.lastOn[0] = late.lastOn[1] = 0.0;
+                    late.lastShown = 0;
+                }
+            }
+            const LatePass &info = frame.passes[index];
             const long long now = nowNs();
             late.frameGapMs = std::max(late.frameGapMs, static_cast<double>(info.shown - now) / 1e6);
             // What the mouse has done since the game last looked (the pitch within the game's limits).
             double aheadYaw = 0.0, aheadPitch = 0.0;
-            if (late.ahead && !late.taken)
+            if (frame.ahead && !frame.taken)
             {
-                aheadYaw = late.lastYaw;
-                aheadPitch = late.lastPitch;
+                aheadYaw = frame.lastYaw;
+                aheadPitch = frame.lastPitch;
             }
-            if (late.ahead && late.taken && late.look.perCountYaw != 0.0)
+            if (frame.ahead && frame.taken && frame.look.perCountYaw != 0.0)
             {
                 double x = 0.0, y = 0.0;
                 if (lookMouseAt(info.shown - static_cast<long long>(late.leadMs * 1e6), x, y))
                 {
-                    aheadYaw = (x - late.look.rawX) * late.look.perCountYaw;
-                    aheadPitch = std::clamp((y - late.look.rawY) * late.look.perCountPitch, -1.0471976 - late.look.pitchNow, 0.6108653 - late.look.pitchNow);
+                    aheadYaw = (x - frame.look.rawX) * frame.look.perCountYaw;
+                    aheadPitch = std::clamp((y - frame.look.rawY) * frame.look.perCountPitch, -1.0471976 - frame.look.pitchNow, 0.6108653 - frame.look.pitchNow);
                     late.frameAhead = std::max(late.frameAhead, std::fabs(aheadYaw));
                 }
             }
@@ -742,14 +770,14 @@ namespace star
             const auto within = [&](int axis, double turn, double ahead, double neg, double pos)
             {
                 double on = (1.0 - info.t) * turn + ahead;
-                if (!late.margins)
+                if (!frame.margins)
                     return 0.0; // (no margins known: the camera in between as it is)
                 // the margins' edges at the frame's end (t = 1), counted from the in-between camera there
                 double low = -neg - turn, high = pos - turn;
-                if (late.before)
+                if (frame.before)
                 {
-                    low = (1.0 - info.t) * late.beforeLow[axis] + info.t * low;
-                    high = (1.0 - info.t) * late.beforeHigh[axis] + info.t * high;
+                    low = (1.0 - info.t) * frame.beforeLow[axis] + info.t * low;
+                    high = (1.0 - info.t) * frame.beforeHigh[axis] + info.t * high;
                 }
                 // Towards a limit the amount is eased in over the limit's last 30% (a hard stop there made the view
                 // lose speed at one stroke when a flick outran the margins: a hitch in the middle of the flick).
@@ -785,30 +813,30 @@ namespace star
                 late.lastOn[axis] = on;
                 return on;
             };
-            const double yaw = within(0, late.look.yaw, aheadYaw, late.yawNeg, late.yawPos);
-            const double pitch = within(1, late.look.pitch, aheadPitch, late.pitchNeg, late.pitchPos);
+            const double yaw = within(0, frame.look.yaw, aheadYaw, frame.yawNeg, frame.yawPos);
+            const double pitch = within(1, frame.look.pitch, aheadPitch, frame.pitchNeg, frame.pitchPos);
             late.lastShown = info.shown;
             const Mat4 turnedView = viewTurned(info.at, yaw, pitch);
-            const Mat4 d = mul(turnedView, late.inverse);
+            const Mat4 d = mul(turnedView, frame.inverse);
             if (late.log)
             {
                 // how far this picture's camera is turned from the one the game drew the frame for
                 const double trace = d.m[0][0] + d.m[1][1] + d.m[2][2];
                 std::printf("[late] frame %llu pass %zu t %.3f: turn %+.4f %+.4f, %.1f degrees from the game's camera; looks %.2f; from the test's camera wanted %+.2f given %+.2f of %.1f..%.1f%c",
-                            static_cast<unsigned long long>(late.look.seq), index, info.t, yaw, pitch,
+                            static_cast<unsigned long long>(frame.look.seq), index, info.t, yaw, pitch,
                             std::acos(std::clamp((trace - 1.0) / 2.0, -1.0, 1.0)) * 57.29578,
-                            std::atan2(turnedView.m[0][2], turnedView.m[2][2]) * 57.29578, (late.look.yaw + aheadYaw) * 57.29578,
-                            (info.t * late.look.yaw + yaw) * 57.29578, -late.yawNeg * 57.29578, late.yawPos * 57.29578, 10);
+                            std::atan2(turnedView.m[0][2], turnedView.m[2][2]) * 57.29578, (frame.look.yaw + aheadYaw) * 57.29578,
+                            (info.t * frame.look.yaw + yaw) * 57.29578, -frame.yawNeg * 57.29578, frame.yawPos * 57.29578, 10);
             }
-            for (size_t n = 0; n < late.originals.size() && n < pass.patches.size(); ++n)
-                store(mul(d, late.originals[n]), pass.patches[n].bytes);
+            for (size_t n = 0; n < frame.originals.size() && n < pass.patches.size(); ++n)
+                store(mul(d, frame.originals[n]), pass.patches[n].bytes);
             // What goes with the camera (the player's weapon and arms are objects in the world, placed by the game
             // for its own camera) turns with the view about the eye, so that it stays where it was in the picture:
             // world -> the view at t -> back to the world through the turned view.
             if (!info.attached.empty())
             {
                 const Mat4 back = inverseView(turnedView);
-                const Mat4 wBetween = mul(info.at, back), wNow = mul(inverseView(late.inverse), back);
+                const Mat4 wBetween = mul(info.at, back), wNow = mul(inverseView(frame.inverse), back);
                 // STAR_OWN_LOG=1 (tests): what is placed by the frame's own camera, per picture
                 static const bool ownLog = [] { const char *v = std::getenv("STAR_OWN_LOG"); return v && *v == '1'; }();
                 for (const LateMatrix &matrix : info.attached)
@@ -820,7 +848,7 @@ namespace star
                             float out[16];
                             std::memcpy(out, pass.patches[matrix.patch].bytes, 64);
                             const int k = matrix.point ? 0 : 12;
-                            std::printf("[own] look %llu picture %zu %s at offset %u: %.1f %.1f %.1f -> %.1f %.1f %.1f%c", static_cast<unsigned long long>(late.look.seq),
+                            std::printf("[own] look %llu picture %zu %s at offset %u: %.1f %.1f %.1f -> %.1f %.1f %.1f%c", static_cast<unsigned long long>(frame.look.seq),
                                         index, matrix.point ? "sprite" : "piece", pass.patches[matrix.patch].offset, matrix.base[k], matrix.base[k + 1],
                                         matrix.base[k + 2], out[k], out[k + 1], out[k + 2], 10);
                         }
@@ -976,6 +1004,17 @@ namespace star
                     const double extra = std::max(0.0, passes(stride) - (ownIsPicture ? 1.0 : 0.0));
                     return helpers > 0 && extra >= 2.0 && ownMs + std::ceil(extra / helpers) * passMs * 1.2 + 1.0 <= frameMs * 0.9;
                 };
+                // STAR 2026-11-30: or detached (runtime/ps2_pass_helpers.h, setPassesDetached): every picture a pass on
+                // a helper with a start of its own, the own run no picture. What has to fit is then not the frame's
+                // time but the helpers: a pass holds one for its own time and a little (until it is handed on), and
+                // the passes start a picture's time apart.
+                static const bool detachable = []
+                {
+                    const char *test = std::getenv("STAR_SMOOTH_SELFTEST");
+                    return ps2x::asyncvif::passesDetachable() && !(test && *test == '2'); // (2 checks the own run as a picture)
+                }();
+                const auto detachFits = [&](int stride, double share)
+                { return detachable && passes(stride) >= 2.0 && passMs * 1.3 + 1.0 <= periodMs * stride * helpers * share; };
                 s.planHelpers = helpers;
                 s.planOwnMs = ownMs;
                 s.planPassMs = passMs;
@@ -983,7 +1022,7 @@ namespace star
                 s.planPerFrame = perFrame;
                 s.planOwnIsPicture = ownIsPicture;
                 int wanted = 1;
-                while (wanted < 16 && (passes(wanted) > s.maxPerFrame || !(fits(wanted, s.workShare) || sideFits(wanted))))
+                while (wanted < 16 && (passes(wanted) > s.maxPerFrame || !(detachFits(wanted, 1.0) || fits(wanted, s.workShare) || sideFits(wanted))))
                     ++wanted;
                 // The first picture's turn comes when the game's own run and one pass are done, with some room.
                 // (On the helpers with the mouse turning the view, where the wait to that turn is delay on the mouse:
@@ -992,8 +1031,12 @@ namespace star
                 // roomier timing loses fewer of them: with the short one a controller's turn had 5 and 11 uneven
                 // hand-overs of 2200 where it had 0 and 3 to 9. STAR_PASS_EARLY=1, a test: the roomy timing always.)
                 static const bool early = [] { const char *v = std::getenv("STAR_PASS_EARLY"); return v && *v == '1'; }();
+                // (Detached: the first picture is a pass like the others and may start as soon as the frame is planned,
+                // so the wait every pass has, and half a millisecond.)
                 if (!s.marginFixed)
-                    s.marginNs = static_cast<long long>(std::clamp(s.side ? (early || !s.lastLive ? ownMs + passMs * 1.2 + 5.0 : ownMs + s.ownRoomMs) : ownMs + passMs + 3.0, 5.0, 25.0) * 1e6);
+                    s.marginNs = static_cast<long long>(std::clamp(s.detach ? (s.waitMs > 0.0 ? s.waitMs : 1.5 * passMs + 3.5) + 0.5
+                                                                            : s.side ? (early || !s.lastLive ? ownMs + passMs * 1.2 + 5.0 : ownMs + s.ownRoomMs) : ownMs + passMs + 3.0,
+                                                                   5.0, 25.0) * 1e6);
                 if (s.stride == 0)
                     s.stride = wanted;
                 else if (wanted > s.stride)
@@ -1003,7 +1046,7 @@ namespace star
                     // rate is a visible change of rhythm (STAR 2026-11-24: 72 <-> 48 a second on the user's 144 Hz
                     // screen came and went with the scene's weight, felt as the vibration returning).
                     s.strideCalm = 0;
-                    if (!(fits(s.stride, 1.6) || sideFits(s.stride)) || ++s.strideTight >= 15)
+                    if (!(detachFits(s.stride, 1.25) || fits(s.stride, 1.6) || sideFits(s.stride)) || ++s.strideTight >= 15)
                     {
                         s.stride = wanted;
                         s.strideTight = 0;
@@ -1014,7 +1057,7 @@ namespace star
                     s.strideTight = 0;
                     // more pictures only when there has been room for them for two seconds
                     int roomy = wanted;
-                    while (roomy < s.stride && (passes(roomy) > s.maxPerFrame || !(fits(roomy, s.workShare * 0.9) || sideFits(roomy))))
+                    while (roomy < s.stride && (passes(roomy) > s.maxPerFrame || !(detachFits(roomy, 0.85) || fits(roomy, s.workShare * 0.9) || sideFits(roomy))))
                         ++roomy;
                     if (roomy >= s.stride)
                         s.strideCalm = 0;
@@ -1051,7 +1094,7 @@ namespace star
                     s.lossCut = cut;
                     s.lossSeen = 0;
                     // (not side by side: fewer passes take no less time there, and none is given up half-way)
-                    if (n >= 20u && lost * 5u > n && s.stride >= 1 && s.stride < 8 && !s.side)
+                    if (n >= 20u && lost * 5u > n && s.stride >= 1 && s.stride < 8 && !s.side && !s.detach)
                     {
                         s.heavyMs = workAt(s.stride);
                         s.heavyStride = s.stride;
@@ -1059,7 +1102,7 @@ namespace star
                         s.strideCalm = 0;
                     }
                 }
-                if (s.heavyStride > 0 && s.side)
+                if (s.heavyStride > 0 && (s.side || s.detach))
                     s.heavyStride = 0;
                 if (s.heavyStride > 0)
                 {
@@ -1096,8 +1139,22 @@ namespace star
                 // had 26.6, because its passes, 7.9 ms each there against 4 on a helper, ran into the next frame's
                 // time and so started late), but no more than a picture's time apart (each is done before its turn
                 // then), and no closer together than the helpers can take.
-                const double extra = std::max(0.0, std::ceil(s.planPerFrame / stride - 0.05) - (s.planOwnIsPicture ? 1.0 : 0.0));
-                const bool side = s.planHelpers > 0 && extra >= 2.0;
+                // STAR 2026-11-30: detached where the helpers can take it (see the rate above): then none of this.
+                static const bool detachable = []
+                {
+                    const char *test = std::getenv("STAR_SMOOTH_SELFTEST");
+                    return ps2x::asyncvif::passesDetachable() && !(test && *test == '2');
+                }();
+                const double pictures = std::ceil(s.planPerFrame / stride - 0.05);
+                const bool detach = detachable && pictures >= 2.0 &&
+                                    s.planPassMs * 1.3 + 1.0 <= static_cast<double>(period) / 1e6 * stride * s.planHelpers * 1.25;
+                if (detach != s.detach && s.log)
+                    std::printf("[smooth] frame %llu: the passes %s (a pass %.1f ms, %.0f pictures a frame, %d helpers)%c", static_cast<unsigned long long>(s.frames),
+                                detach ? "detached from here: each on a helper at its own time, the own run no picture" : "no longer detached",
+                                s.planPassMs, pictures, s.planHelpers, 10);
+                s.detach = detach;
+                const double extra = std::max(0.0, pictures - (s.planOwnIsPicture ? 1.0 : 0.0));
+                const bool side = !detach && s.planHelpers > 0 && extra >= 2.0;
                 const double room = s.planFrameMs * 0.95 - s.planOwnMs - 1.2 * s.planPassMs - 1.0; // from the first one's start to the last one's
                 const double closest = 1.2 * s.planPassMs / std::max(1, s.planHelpers), widest = std::max(closest, static_cast<double>(period) / 1e6 * stride);
                 const double spacing = side ? std::clamp(room / (extra - 1.0), closest, widest) : 0.0;
@@ -1178,6 +1235,13 @@ namespace star
                 ps2x::asyncvif::frameDoubleTimes(ownMs, passMs);
                 std::printf("[smooth] pictures a second %.1f; the game's own run of a frame %.2f ms, a pass %.2f ms; a pass's picture ready %.2f ms after the pass's start (+- %.2f), the longest wait of a held picture %.1f ms\n",
                             1e9 / static_cast<double>(period) / stride, ownMs, passMs, s.needMs, s.needOffMs, s.heldMs);
+                if (s.detach)
+                {
+                    uint64_t run = 0, left = 0;
+                    ps2x::asyncvif::detachedPassCounts(run, left);
+                    std::printf("[smooth] detached passes: each starts %.2f ms before its picture's turn (the upper edges: a pass %.2f ms, the rest until its picture is ready %.2f ms); %llu run, %llu left out so far\n",
+                                s.waitMs, s.passTopMs, s.restTopMs, static_cast<unsigned long long>(run), static_cast<unsigned long long>(left));
+                }
                 std::fflush(stdout);
             }
             if (slots.empty())
@@ -1209,14 +1273,26 @@ namespace star
             std::string record;
             {
                 const std::string worker = ps2x::asyncvif::takePassInfo();
+                const std::string detachedLines = ps2x::asyncvif::takeDetachedInfo(); // (of jobs whose passes are all done: a frame or two back)
                 if (recording)
                 {
                     char text[256];
-                    if (!worker.empty())
+                    if (!worker.empty() || !detachedLines.empty())
                     {
                         std::lock_guard<std::mutex> lock(g_historyMutex);
                         if (!g_history.empty())
-                            g_history.back() += "W " + worker + "\n";
+                        {
+                            if (!worker.empty())
+                                g_history.back() += "W " + worker + "\n";
+                            for (size_t from = 0; from < detachedLines.size();)
+                            {
+                                size_t to = detachedLines.find(static_cast<char>(10), from);
+                                if (to == std::string::npos)
+                                    to = detachedLines.size();
+                                g_history.back() += "W detached " + detachedLines.substr(from, to - from) + "\n";
+                                from = to + 1u;
+                            }
+                        }
                     }
                     double ownMs = 0.0, passMs = 0.0;
                     ps2x::asyncvif::frameDoubleTimes(ownMs, passMs);
@@ -1283,7 +1359,19 @@ namespace star
             const bool cameraMoved = !(angle < 1e-5 && moved < 1e-3);
             // Live look: the frame the game thread tagged this job with. Its pictures get their cameras at the last
             // moment (lateCamera), also when nothing in the scene moved, as long as the mouse is or was just moving.
-            LateLook &late = g_late;
+            // (One LateLook per frame, held by the frame's passes: see LateLook. `lateBefore`: the frame planned before.)
+            const std::shared_ptr<LateLook> lateBefore = g_lateFrame;
+            const std::shared_ptr<LateLook> lateFrame = std::make_shared<LateLook>();
+            g_lateFrame = lateFrame;
+            LateLook &late = *lateFrame;
+            LateRun &lateRun = g_run;
+            double leadMs = 0.0, gapMs = 0.0, aheadMost = 0.0;
+            bool lateLog = false;
+            {
+                std::lock_guard<std::mutex> lock(lateRun.mutex);
+                leadMs = lateRun.leadMs;
+                lateLog = lateRun.log;
+            }
             bool liveLook = false;  // the frame's pictures get their cameras at the last moment (mouse and keyboard play)
             bool mouseBusy = false; // the mouse is turning the view, or just was: pictures also when nothing else moves
             {
@@ -1291,24 +1379,19 @@ namespace star
                 // (With the "low delay" setting off the pictures still go this way while the mouse turns the view:
                 // their cameras are the in-between ones, kept within the margins of the "in view" test.)
                 late.ahead = live().liveLook.load(std::memory_order_relaxed);
+                if (lateBefore)
+                    late.look = lateBefore->look; // (a frame without a look frame of its own keeps the last one's)
                 // where the frame before's limits ended, if this frame follows it
-                const bool follows = late.margins && late.look.seq != 0u && late.look.seq + 1u == ps2x::asyncvif::currentJobTag();
+                const bool follows = lateBefore && lateBefore->margins && late.look.seq != 0u && late.look.seq + 1u == ps2x::asyncvif::currentJobTag();
                 if (follows)
                 {
-                    late.beforeLow[0] = -late.yawNeg - late.look.yaw;
-                    late.beforeHigh[0] = late.yawPos - late.look.yaw;
-                    late.beforeLow[1] = -late.pitchNeg - late.look.pitch;
-                    late.beforeHigh[1] = late.pitchPos - late.look.pitch;
+                    late.beforeLow[0] = -lateBefore->yawNeg - lateBefore->look.yaw;
+                    late.beforeHigh[0] = lateBefore->yawPos - lateBefore->look.yaw;
+                    late.beforeLow[1] = -lateBefore->pitchNeg - lateBefore->look.pitch;
+                    late.beforeHigh[1] = lateBefore->pitchPos - lateBefore->look.pitch;
                 }
                 late.before = follows;
-                late.margins = false;
-                late.taken = false;
-                late.lastYaw = late.lastPitch = 0.0;
-                if (!follows)
-                {
-                    late.lastOn[0] = late.lastOn[1] = 0.0;
-                    late.lastShown = 0;
-                }
+                late.fresh = !follows; // (the running amounts start from nothing at this frame's first picture: lateCamera)
                 if (const uint64_t tag = ps2x::asyncvif::currentJobTag(); tag != 0u && !selftestOn && takeLookFrame(tag, late.look))
                 {
                     // Every frame of play with the mouse and keyboard goes this way, also one the mouse does not
@@ -1335,21 +1418,33 @@ namespace star
                         char text[200];
                         std::snprintf(text, sizeof(text), "L look frame %llu: the mouse turned the view %.2f %.2f degrees; margins %.1f %.1f %.1f %.1f%s; lead %.1f ms%c",
                                       static_cast<unsigned long long>(tag), late.look.yaw * 57.29578, late.look.pitch * 57.29578, late.yawNeg * 57.29578,
-                                      late.yawPos * 57.29578, late.pitchNeg * 57.29578, late.pitchPos * 57.29578, late.ahead ? "" : " (low delay off)", late.leadMs, 10);
+                                      late.yawPos * 57.29578, late.pitchNeg * 57.29578, late.pitchPos * 57.29578, late.ahead ? "" : " (low delay off)", leadMs, 10);
                         record += text;
                     }
                 }
                 s.lastLive = liveLook;
-                if (late.frameGapMs > 0.0 && !late.fixedLead)
+                uint64_t liveFrames = 0;
                 {
-                    // the lead follows the longest wait of the frame before: up quickly, down slowly
-                    const double wanted = late.frameGapMs + 1.5;
-                    late.leadMs += (wanted > late.leadMs ? 0.3 : 0.02) * (wanted - late.leadMs);
+                    std::lock_guard<std::mutex> lock(lateRun.mutex);
+                    if (lateRun.frameGapMs > 0.0 && !lateRun.fixedLead)
+                    {
+                        // the lead follows the longest wait of the pictures since the frame before was planned: up
+                        // quickly, down slowly
+                        const double wanted = lateRun.frameGapMs + 1.5;
+                        lateRun.leadMs += (wanted > lateRun.leadMs ? 0.3 : 0.02) * (wanted - lateRun.leadMs);
+                    }
+                    leadMs = lateRun.leadMs;
+                    gapMs = lateRun.frameGapMs;
+                    aheadMost = lateRun.frameAhead;
+                    lateRun.frameGapMs = 0.0;
+                    lateRun.frameAhead = 0.0;
+                    if (lateLog && liveLook)
+                        liveFrames = ++lateRun.frames;
                 }
                 if (static const bool when = [] { const char *e = std::getenv("STAR_VIEW_WHEN"); return e && *e == '1'; }(); when)
                     std::printf("[when] job tagged %llu: drawn with the view %.2f%c", static_cast<unsigned long long>(ps2x::asyncvif::currentJobTag()),
                                 std::atan2(current.m[0][2], current.m[2][2]) * 57.29578, 10);
-                if (late.log && liveLook)
+                if (lateLog && liveLook)
                 {
                     // STAR_LIVE_LOG=1: which signs of the two turns lead from the frame before's camera to this one
                     // (the smallest difference; with the mouse as the only thing turning the view), and the timing.
@@ -1371,14 +1466,12 @@ namespace star
                     static uint64_t misfits = 0;
                     if (best > 2e-4)
                         ++misfits; // (a test with the mouse as the only thing that turns the view: should stay 0)
-                    if (++late.frames % 10u == 1u)
+                    if (liveFrames % 10u == 1u)
                         std::printf("[live] frame %llu: mouse turn %+.5f %+.5f, camera turned %.5f; best signs yaw %c pitch %c (off by %.5f); lead %.1f ms, "
                                     "longest wait %.1f ms, furthest ahead %.1f degrees, %zu slots, %llu misfits so far%c",
                                     static_cast<unsigned long long>(late.look.seq), late.look.yaw, late.look.pitch, angle, bestSigns & 1 ? '-' : '+',
-                                    bestSigns & 2 ? '-' : '+', best, late.leadMs, late.frameGapMs, late.frameAhead * 57.29578, slots.size(), static_cast<unsigned long long>(misfits), 10);
+                                    bestSigns & 2 ? '-' : '+', best, leadMs, gapMs, aheadMost * 57.29578, slots.size(), static_cast<unsigned long long>(misfits), 10);
                 }
-                late.frameGapMs = 0.0;
-                late.frameAhead = 0.0;
             }
             struct Move
             {
@@ -1865,7 +1958,8 @@ namespace star
                     late.originals.push_back(load(items[u.item].data.data() + u.offset));
                     late.originals.push_back(load(items[u.item].data.data() + u.offset + 64u));
                 }
-                plan.beforePass = &lateCamera;
+                plan.beforePass = [lateFrame](size_t index, ps2x::asyncvif::FramePass &pass)
+                { lateCamera(*lateFrame, index, pass, false); };
             }
             late.ownFirst = false;
             // STAR_SMOOTH_SELFTEST=1 (a check of the machinery): the first picture of a frame is the game's own, the others
@@ -1906,7 +2000,9 @@ namespace star
                 else if (testT < 8.0 && slot.t <= 0.9995)
                     slot.t = testT;
                 // (not after the own run has been given a pass's patches: its picture is no longer the frame's own state)
-                if (!liveLook && plan.own.patches.empty() && (selftest ? slot.t > 1.5 : slot.t > 0.9995))
+                // (nor with detached passes: there every picture is a pass, also one at the frame's own state; only the
+                // self-test keeps the game's own picture, to compare the passes with)
+                if (!liveLook && plan.own.patches.empty() && (selftest ? slot.t > 1.5 : slot.t > 0.9995 && !s.detach))
                 {
                     plan.shown.push_back(slot.id); // this refresh falls on the frame's own state
                     continue;
@@ -1985,15 +2081,16 @@ namespace star
                 // own run was drawn for nothing: at 144 Hz six runs a frame for five pictures. Measured on the
                 // user's PC in a fight, F1 catch pictures_5: frames in which only 3 of 5 passes got done.)
                 static const bool ownAlone = [] { const char *v = std::getenv("STAR_LIVE_OWN"); return v && *v == '0'; }();
-                if (liveLook && !selftest && !ownAlone && plan.own.patches.empty() && plan.passes.empty() && plan.shown.empty() && !pass.patches.empty())
+                if (liveLook && !selftest && !ownAlone && !s.detach && plan.own.patches.empty() && plan.passes.empty() && plan.shown.empty() && !pass.patches.empty())
                 {
                     plan.shown.push_back(slot.id);
                     plan.own = std::move(pass);
-                    plan.beforeOwn = &lateCameraOwn;
+                    plan.beforeOwn = [lateFrame](ps2x::asyncvif::FramePass &own)
+                    { lateCamera(*lateFrame, 0u, own, true); };
                     late.ownFirst = true;
                     continue;
                 }
-                if (!liveLook && padOwn && !selftest && plan.own.patches.empty() && plan.passes.empty() && plan.shown.empty() && !pass.patches.empty())
+                if (!liveLook && padOwn && !selftest && !s.detach && plan.own.patches.empty() && plan.passes.empty() && plan.shown.empty() && !pass.patches.empty())
                 {
                     plan.shown.push_back(slot.id); // kept right after the own run, under this slot's id
                     plan.own = std::move(pass);
@@ -2016,10 +2113,13 @@ namespace star
             // in the renderer (the pass on its helper, the hand-overs, the renderer's own work on its packets) is
             // measured on the passes of the frames before, the usual time and how far single ones lie from it.
             static const bool early = [] { const char *v = std::getenv("STAR_PASS_EARLY"); return v && *v == '1'; }();
-            while (!s.sent.empty() && s.sent.front().frame + 2u <= s.frames)
+            // (Each picture as soon as its times are known, a frame or so after it was planned: where the view turns
+            // towards more of the scene the times grow from frame to frame. One whose pass was left out never gets
+            // its times, and goes after three frames.)
+            for (auto it = s.sent.begin(); it != s.sent.end();)
             {
                 long long began = 0, ready = 0;
-                if (ps2x::asyncvif::pictureTimes(s.sent.front().id, began, ready))
+                if (ps2x::asyncvif::pictureTimes(it->id, began, ready))
                 {
                     const double took = static_cast<double>(ready - began) / 1e6;
                     if (took > 0.0 && took < 60.0) // (a stall is not the work's time)
@@ -2028,11 +2128,77 @@ namespace star
                             s.needMs = took;
                         s.needOffMs += 0.05 * (std::fabs(took - s.needMs) - s.needOffMs);
                         s.needMs += 0.05 * (took - s.needMs);
+                        // The upper edges of the two parts (a detached pass's picture): up quickly, down a fiftieth
+                        // of the way with each picture. (Down five times slower, the lead in the hub was 14 ms for
+                        // 12: the edges then stand at the most the swinging view asks for, not at what it asks now.)
+                        // The pass on its helper is the processor's work alone, and what it took is taken as it is;
+                        // the clock that starts the passes knows it a frame sooner and goes by its own edge where
+                        // that is higher (setPassesDetached).
+                        // The rest is the renderer's thread, and a single picture far above its edge is that thread
+                        // standing still for some milliseconds, not the work's time (on the user's PC about once a
+                        // second for 3 to 10 ms, at whatever draw is at work then: PS2X_GS_OP_LOG shows them; other
+                        // programs asking the graphics driver, by the look of it), so the edge stays; three in a row
+                        // are the work.
+                        if (const long long handed = ps2x::asyncvif::pictureHandedNs(it->id); handed > began && handed <= ready && took < 25.0)
+                        {
+                            // (not one over 25 ms: at the start, or after a stop of the renderer, one such picture
+                            // set the edges so high that the next frames' passes could not be in time at all)
+                            const double pass = static_cast<double>(handed - began) / 1e6, rest = static_cast<double>(ready - handed) / 1e6;
+                            s.passTopMs = s.passTopMs <= 0.0 ? pass : s.passTopMs + (pass > s.passTopMs ? 0.5 : 0.02) * (pass - s.passTopMs);
+                            if (s.restTopMs <= 0.0)
+                                s.restTopMs = rest;
+                            else if (rest > s.restTopMs + 2.5)
+                            {
+                                if (++s.restOver >= 3)
+                                    s.restTopMs += 0.4 * (rest - s.restTopMs);
+                            }
+                            else
+                            {
+                                s.restOver = 0;
+                                s.restTopMs += (rest > s.restTopMs ? 0.4 : 0.02) * (rest - s.restTopMs);
+                            }
+                        }
                     }
+                    it = s.sent.erase(it);
                 }
-                s.sent.pop_front();
+                else if (it->frame + 3u <= s.frames)
+                    it = s.sent.erase(it);
+                else
+                    ++it;
             }
-            if (liveLook && s.side && !early && !plan.passes.empty() && passAt.size() == plan.passes.size())
+            if (s.detach && !plan.passes.empty() && passAt.size() == plan.passes.size())
+            {
+                // STAR 2026-11-30: detached. Every pass starts the same wait before its picture's turn: what a picture
+                // needs from its pass's start to being ready in the renderer (measured on the pictures before: the
+                // upper edge of their times) and the cushion. No picture is held to its frame's time any more, so
+                // this wait IS the mouse's lead (less the millisecond and a half lateCamera adds), and it is the
+                // same with a controller, where it sets how soon after the game handed a frame over its first
+                // picture can be shown (the margin).
+                // The cushion goes by the screen. A picture is planned to be handed over a millisecond after a
+                // refresh and shows at the next one; handed over later it shows there all the same until some 5 ms
+                // before that refresh (GSRenderer.cpp, PresentPoll: measured on a 144 Hz screen), so a slower screen
+                // forgives more lateness than a fast one: a millisecond at 144 Hz, 10 at 60, none at 240. Cushion
+                // and forgiveness together 3 ms: 2 ms at 144 Hz (as measured with: the lead in the hub 12 to 13 ms,
+                // and a few pictures of 4650 too late for their refresh, all of them moments when the renderer's
+                // thread stood still for 6 to 10 ms), 3 ms at 240 Hz, and a millisecond at least.
+                // STAR_PASS_CUSHION_MS: that, whatever the screen.
+                const double forgiven = std::max(0.0, static_cast<double>(period) / 1e6 - 6.0);
+                const double cushion = s.cushionFixed ? s.cushionMs : std::clamp(3.0 - forgiven, 1.0, 3.0);
+                const double usual = std::clamp(s.passTopMs > 0.0 ? s.passTopMs + s.restTopMs : 1.5 * s.planPassMs + 2.5, 2.0, 22.0); // (not measured yet: a guess)
+                s.waitMs = usual + cushion;
+                const long long wait = static_cast<long long>(s.waitMs * 1e6);
+                std::vector<long long> starts(passAt.size());
+                for (size_t j = 0; j < starts.size(); ++j)
+                {
+                    starts[j] = passAt[j] - wait;
+                    if (!plan.passes[j].ids.empty())
+                        s.sent.push_back({plan.passes[j].ids[0], s.frames});
+                }
+                // (left out: a pass that would not be ready until well after its picture's turn)
+                ps2x::asyncvif::setPassesDetached(starts.data(), passAt.data(), starts.size(), static_cast<long long>(0.6 * usual * 1e6),
+                                                  s.passTopMs > 0.0 ? static_cast<long long>((s.restTopMs + cushion) * 1e6) : 0);
+            }
+            else if (liveLook && s.side && !early && !plan.passes.empty() && passAt.size() == plan.passes.size())
             {
                 const double passMs = s.planPassMs;
                 const double needMs = s.needMs > 0.0 ? s.needMs + 2.0 * s.needOffMs : 2.4 * passMs; // (not measured yet: a guess)
@@ -2090,7 +2256,10 @@ namespace star
         if (const char *room = std::getenv("STAR_OWN_ROOM_MS"); room && *room)
             s.ownRoomMs = std::clamp(std::atof(room), 0.0, 20.0);
         if (const char *cushion = std::getenv("STAR_PASS_CUSHION_MS"); cushion && *cushion)
+        {
             s.cushionMs = std::clamp(std::atof(cushion), 0.0, 20.0);
+            s.cushionFixed = true;
+        }
         if (const char *margin = std::getenv("STAR_SMOOTH_MARGIN_MS"); margin && *margin)
         {
             s.marginNs = static_cast<long long>(std::atof(margin) * 1e6);
@@ -2099,11 +2268,11 @@ namespace star
         if (const char *most = std::getenv("STAR_SMOOTH_MAX_PER_FRAME"); most && *most)
             s.maxPerFrame = std::clamp(std::atoi(most), 1, 16);
         if (const char *log = std::getenv("STAR_LIVE_LOG"); log && *log == '1')
-            g_late.log = true;
+            g_run.log = true;
         if (const char *lead = std::getenv("STAR_LIVE_LEAD_MS"); lead && *lead)
         {
-            g_late.leadMs = std::clamp(std::atof(lead), 0.0, 100.0);
-            g_late.fixedLead = true;
+            g_run.leadMs = std::clamp(std::atof(lead), 0.0, 100.0);
+            g_run.fixedLead = true;
         }
         if (const char *share = std::getenv("STAR_SMOOTH_WORK_SHARE"); share && *share)
             s.workShare = std::clamp(std::atof(share), 0.1, 1.5);

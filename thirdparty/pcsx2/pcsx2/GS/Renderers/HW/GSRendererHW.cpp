@@ -179,8 +179,15 @@ GSRendererHW::~GSRendererHW()
 	g_texture_cache.reset();
 }
 
+static void ReleaseOwnPictures(); // pcsx2gs (STAR): FrameDoubleMarker's, below
+// pcsx2gs (STAR 2026-11-30): the run now coming in is the game's own run of a frame whose pictures are all drawn by
+// detached passes (FrameDoubleMarker, kind 10): nobody sees what it draws, so its draws are left out (its texture
+// uploads and register writes are not: they are the state the next thing starts from).
+static bool s_skip_own_run = false;
+
 void GSRendererHW::Destroy()
 {
+	ReleaseOwnPictures();
 	g_texture_cache->RemoveAll(true, true, true);
 	GSRenderer::Destroy();
 }
@@ -2936,6 +2943,8 @@ void GSRendererHW::Draw()
 		GL_INS("HW: Warning skipping a draw call (%lld)", s_n);
 		return;
 	}
+	if (s_skip_own_run && KeptDrawing()) // pcsx2gs (STAR): see s_skip_own_run (KeptDrawing: for 150 ms at most, should its end never come)
+		return;
 
 	// pcsx2gs (Kamite): with the depth of field off, drops the game's depth-of-field composite, the full-screen sprite that
 	// blends its blurred 256x256 copy of the frame (CT32 at TBP 0x2800, alpha = the depth mask the game built there)
@@ -5940,6 +5949,29 @@ namespace pcsx2gs
 	void PaceNote(u32 kind, u32 id);      // GSRenderer.cpp: the pace log
 }
 
+namespace
+{
+	// pcsx2gs (STAR 2026-11-30): the game's own pictures, by the frame buffer they are in (markers 9 and 8 below).
+	struct OwnPicture
+	{
+		GSTexture* tex = nullptr;
+		u32 bp = 0xFFFFFFFFu;
+		u64 age = 0;
+	};
+	OwnPicture s_own_pictures[2];
+	u64 s_own_picture_age = 0;
+}
+
+static void ReleaseOwnPictures()
+{
+	for (OwnPicture& one : s_own_pictures)
+	{
+		if (one.tex && g_gs_device)
+			g_gs_device->Recycle(one.tex);
+		one = OwnPicture();
+	}
+}
+
 void GSRendererHW::FrameDoubleMarker(u32 arg)
 {
 	const u32 kind = arg & 0xFFu, id = arg >> 8;
@@ -5947,13 +5979,30 @@ void GSRendererHW::FrameDoubleMarker(u32 arg)
 	// Kinds: 1 keep the picture, 2 the kept picture again, 3 the extra passes begin (the frame buffer is saved),
 	// 4 they are over (it is put back), 5 the game's own run of a frame begins, 6 a frame without passes is over.
 	// From 5 or 3 to 4 or 6 a run over the frame is in the making; 1, 2, 4 and 6 are the places between two runs.
-	if (kind == 5 || kind == 3)
+	// STAR 2026-11-30, passes that are not tied to their frame's own run (the host's runtime/ps2_pass_helpers.h,
+	// "detached"): 7 such a pass begins, 8 it is over, 9 the own run of a frame with such passes is over. A frame's
+	// last passes then come after the NEXT frame's own run, and the game draws its frames into two frame buffers in
+	// turn: so the own pictures are remembered by their buffer's place (9), and after a pass the buffer it drew into
+	// gets its own picture back (8). The buffers are as the game's own runs left them whenever no pass is at work.
+	// 10 stands for 5 where that own run is no picture at all (every picture of the frame is a detached pass's): its
+	// draws are left out (s_skip_own_run), a sixth run over the scene in every frame for nothing otherwise, and
+	// one that stood in the way of the passes' pictures. Then there is no own picture to remember or to put back,
+	// and the frame buffers hold the last passes' pictures.
+	if (kind == 5 || kind == 3 || kind == 7 || kind == 10)
 		m_kept_in_passes = true;
-	else if (kind == 4 || kind == 6)
+	else if (kind == 4 || kind == 6 || kind == 8 || kind == 9)
 		m_kept_in_passes = false;
-	if (kind >= 1 && kind <= 6)
+	if (kind >= 1 && kind <= 10)
 		m_kept_passes_since = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-	if (kind == 1 || kind == 2 || kind == 4 || kind == 6)
+	const bool own_run_skipped = s_skip_own_run;
+	s_skip_own_run = kind == 10;
+	if (kind == 10)
+	{
+		for (OwnPicture& one : s_own_pictures)
+			one.bp = 0xFFFFFFFFu; // (what was remembered is of frames long gone by the time a pass could ask for it)
+		return;
+	}
+	if (kind == 1 || kind == 2 || kind == 4 || kind == 6 || kind == 8 || kind == 9)
 		++m_kept_boundaries;
 	GIFRegTEX0 TEX0 = {};
 	TEX0.TBP0 = m_context->FRAME.Block();
@@ -5971,13 +6020,56 @@ void GSRendererHW::FrameDoubleMarker(u32 arg)
 		m_kept_force_bp = 0xFFFFFFFFu;
 		return;
 	}
-	if (kind != 3 && kind != 4)
+	if (kind != 3 && kind != 4 && kind != 8 && kind != 9)
 		return;
 	GSTextureCache::Target* rt = g_texture_cache->LookupDisplayTarget(TEX0, GSVector2i(0, 0), GetTextureScaleFactor(), false);
 	if (!rt || !rt->m_texture)
 		return;
 	rt->Update();
 	GSTexture* tex = rt->m_texture;
+	if (kind == 9)
+	{
+		if (own_run_skipped)
+			return; // nothing was drawn
+		// this buffer's place, or the one not used for longest
+		OwnPicture* own = &s_own_pictures[0];
+		for (OwnPicture& one : s_own_pictures)
+		{
+			if (one.bp == TEX0.TBP0)
+			{
+				own = &one;
+				break;
+			}
+			if (one.age < own->age)
+				own = &one;
+		}
+		if (own->tex && (own->tex->GetSize() != tex->GetSize() || own->tex->GetFormat() != tex->GetFormat()))
+		{
+			g_gs_device->Recycle(own->tex);
+			own->tex = nullptr;
+		}
+		if (!own->tex)
+			own->tex = g_gs_device->CreateRenderTarget(tex->GetSize(), tex->GetFormat(), false);
+		own->bp = 0xFFFFFFFFu;
+		if (!own->tex)
+			return;
+		g_gs_device->CopyRect(tex, own->tex, GSVector4i(0, 0, tex->GetWidth(), tex->GetHeight()), 0, 0);
+		own->bp = TEX0.TBP0;
+		own->age = ++s_own_picture_age;
+		return;
+	}
+	if (kind == 8)
+	{
+		for (const OwnPicture& one : s_own_pictures)
+		{
+			if (one.tex && one.bp == TEX0.TBP0 && one.tex->GetSize() == tex->GetSize() && one.tex->GetFormat() == tex->GetFormat())
+			{
+				g_gs_device->CopyRect(one.tex, tex, GSVector4i(0, 0, tex->GetWidth(), tex->GetHeight()), 0, 0);
+				break;
+			}
+		}
+		return;
+	}
 	if (kind == 3)
 	{
 		if (m_frame_saved && (m_frame_saved->GetSize() != tex->GetSize() || m_frame_saved->GetFormat() != tex->GetFormat()))

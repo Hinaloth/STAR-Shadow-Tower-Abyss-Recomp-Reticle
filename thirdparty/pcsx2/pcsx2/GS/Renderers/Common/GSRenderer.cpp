@@ -1195,7 +1195,17 @@ bool GSRenderer::KeptSlipFix(s64 now, int& hold)
 	}
 	if (m_kept_slip_since == 0)
 		m_kept_slip_since = now;
-	if (now - m_kept_slip_since < second / 4 || m_kept_fix_from > 0 || (m_kept_fix_time != 0 && now - m_kept_fix_time < second / 2))
+	// pcsx2gs (STAR 2026-11-30): pulled back after a sixteenth of a second of it (six refreshes at least), not a
+	// quarter: the screen's own report of what it showed is a few refreshes old, no more, and a row that stays
+	// late is a refresh of delay on everything shown. (Rows also go late with every present handed over in good
+	// time, in the released timing as well: about once in 16 s on the user's screen, by something outside this
+	// program.) PS2X_PCSX2_KEPT_SLIP_WAIT_MS: the wait.
+	static const s64 s_slip_wait = [] {
+		const char* value = std::getenv("PS2X_PCSX2_KEPT_SLIP_WAIT_MS");
+		return static_cast<s64>(((value && *value) ? std::atof(value) : 62.5) * 1e6);
+	}();
+	if (now - m_kept_slip_since < std::max<s64>(s_slip_wait, 6 * m_kept_period) || m_kept_fix_from > 0 ||
+		(m_kept_fix_time != 0 && now - m_kept_fix_time < second / 2))
 		return false;
 	m_kept_fix_time = now;
 	m_kept_fix_from = slip;
@@ -1261,6 +1271,34 @@ s64 GSRenderer::PresentPoll()
 		if (!m_kept_queue.empty() && m_kept_queue.front().time <= now)
 		{
 			++m_kept_dropped;
+			ReleaseKept(entry.picture);
+			continue;
+		}
+		// pcsx2gs (STAR 2026-11-30): too late for its refresh, on a real screen (presents with holds): left out.
+		// A picture is planned to be handed over a millisecond after a refresh and shows at the next one; handed
+		// over later it still shows there, up to a point: the graphics card has the picture's draws still to do
+		// (they go to it with the present) and Windows wants the result some time before the refresh. Measured on
+		// the user's 144 Hz screen in three visible runs: presents up to 1.25, 1.74 and 2.98 ms after their time
+		// still came on screen at their refresh, one 1.19 ms after did not. Too late it shows a refresh late, and
+		// as every present stays for its hold, so does every picture after it: the whole row a refresh late until
+		// one is left out to bring it back (KeptSlipFix; 38 pictures late for one that missed). Leaving the late
+		// one out costs the same one picture and no delay. The guard: 5 ms before the refresh (a millisecond after
+		// its time at 144 Hz, 10 at 60 Hz, at once at 240 Hz). PS2X_PCSX2_KEPT_LATE_OUT=0: as before;
+		// PS2X_PCSX2_KEPT_LATE_GUARD_MS: the 5 ms.
+		static const bool s_late_out = [] {
+			const char* value = std::getenv("PS2X_PCSX2_KEPT_LATE_OUT");
+			return !(value && *value == '0');
+		}();
+		static const s64 s_late_guard = [] {
+			const char* value = std::getenv("PS2X_PCSX2_KEPT_LATE_GUARD_MS");
+			return static_cast<s64>(((value && *value) ? std::atof(value) : 5.0) * 1e6);
+		}();
+		if (s_late_out && !entry.paced && m_kept_holds && hold > 0 && m_kept_period > 0 &&
+			now - entry.time > std::max<s64>(m_kept_period - second / 1000 - s_late_guard, 0))
+		{
+			++m_kept_overdue;
+			if (std::FILE* const log = PaceLogFile()) // x = left out, too late for its refresh
+				std::fprintf(log, "x,%lld,%u,0,%lld,0,0,0\n", static_cast<long long>(now), entry.id, static_cast<long long>(entry.time));
 			ReleaseKept(entry.picture);
 			continue;
 		}
