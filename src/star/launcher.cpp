@@ -97,6 +97,7 @@ namespace star::launcher
             Result result = Result::Quit;
             // tests (STAR_LAUNCHER_*, run): the page to open, a scroll of the list, a preset to choose
             int testPage = 0;
+            int testSubTab = -1; // (STAR_LAUNCHER_SUBTAB)
             float testScroll = 0.0f;
             int testPreset = -2;
             std::string testSet; // "name=value": an option changed at frame 10, as a click does
@@ -1234,7 +1235,8 @@ namespace star::launcher
             ImGui::EndPopup();
         }
 
-        void drawPage(State &state, options::Page page)
+        // (tab: the sub-tab whose options are drawn; "" on a page without sub-tabs)
+        void drawPage(State &state, options::Page page, const std::string &tab)
         {
             // the controls' column: wide enough for the page's longest choice (the gun's "Toggle: press to aim, press
             // again to holster"), at least 300, at most 55% of the list
@@ -1256,20 +1258,28 @@ namespace star::launcher
                 return opened;
             };
             std::string section;
-            bool open = false, changed = false;
+            bool open = false, started = false, changed = false;
             for (const options::Option &one : options::table())
             {
                 if (one.page != page || (one.onlyWith && state.values[one.onlyWith] != "on"))
                     continue;
-                if (section != one.section)
+                if (!tab.empty() && options::subTab(one) != tab)
+                    continue;
+                // (a heading for each section; in a sub-tab only where the section names one: options::heading)
+                const std::string heading = options::heading(one);
+                if (!started || section != heading)
                 {
                     if (open)
                         ImGui::EndTable();
-                    section = one.section;
-                    if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1.0f)
-                        ImGui::Dummy(ImVec2(0.0f, px(state, 6.0f)));
-                    ImGui::SeparatorText(one.section);
-                    open = openTable(one.section);
+                    section = heading;
+                    started = true;
+                    if (!heading.empty())
+                    {
+                        if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1.0f)
+                            ImGui::Dummy(ImVec2(0.0f, px(state, 6.0f)));
+                        ImGui::SeparatorText(heading.c_str());
+                    }
+                    open = openTable(heading.empty() ? std::string("##options") : heading);
                 }
                 if (open && drawRow(state, one))
                     changed = true;
@@ -1301,28 +1311,49 @@ namespace star::launcher
             {
                 const char *name;
                 options::Page page;
-            } pages[] = {{"Graphics", options::Page::Graphics}, {"Gameplay", options::Page::Gameplay}, {"Experimental", options::Page::Experimental}};
+            } pages[] = {{"Graphics", options::Page::Graphics}, {"Gameplay", options::Page::Gameplay},
+                         {"Experimental", options::Page::Experimental}, {"Debug", options::Page::Debug}};
             static int frames = 0;
             ++frames;
+            // a page's list, scrolling under its tabs (less: the height the tabs above it take)
+            const auto list = [&](float less, options::Page page, const std::string &tab)
+            {
+                if (ImGui::BeginChild("##list", ImVec2(0.0f, std::max(height - less, px(state, 80.0f))), ImGuiChildFlags_None))
+                {
+                    if (frames > 2 && frames <= 6 && state.testScroll > 0.0f)
+                        ImGui::SetScrollY(state.testScroll * state.unit);
+                    ImGui::Dummy(ImVec2(0.0f, px(state, 2.0f)));
+                    if (const char *pageNote = options::pageNote(page))
+                        textColored(kAsk, pageNote);
+                    drawPage(state, page, tab);
+                }
+                ImGui::EndChild();
+            };
             for (const auto &one : pages)
                 if (ImGui::BeginTabItem(one.name, nullptr,
                                         frames <= 2 && static_cast<int>(one.page) == state.testPage ? ImGuiTabItemFlags_SetSelected : 0))
                 {
-                    if (ImGui::BeginChild("##list", ImVec2(0.0f, std::max(height - ImGui::GetFrameHeightWithSpacing(), px(state, 80.0f))),
-                                          ImGuiChildFlags_None))
+                    // (2026-12-02, the user's: the Graphics and Debug pages in sub-tabs, as in the F2 menu)
+                    const std::vector<std::string> tabs = options::subTabs(one.page);
+                    if (tabs.empty())
+                        list(ImGui::GetFrameHeightWithSpacing(), one.page, "");
+                    else if (ImGui::BeginTabBar((std::string("##sub") + one.name).c_str()))
                     {
-                        if (frames > 2 && frames <= 6 && state.testScroll > 0.0f)
-                            ImGui::SetScrollY(state.testScroll * state.unit);
-                        ImGui::Dummy(ImVec2(0.0f, px(state, 2.0f)));
-                        if (const char *pageNote = options::pageNote(one.page))
-                            textColored(kAsk, pageNote);
-                        drawPage(state, one.page);
+                        for (size_t i = 0; i < tabs.size(); ++i)
+                            if (ImGui::BeginTabItem(tabs[i].c_str(), nullptr,
+                                                    frames <= 2 && static_cast<int>(one.page) == state.testPage && static_cast<int>(i) == state.testSubTab
+                                                        ? ImGuiTabItemFlags_SetSelected
+                                                        : 0))
+                            {
+                                list(2.0f * ImGui::GetFrameHeightWithSpacing(), one.page, tabs[i]);
+                                ImGui::EndTabItem();
+                            }
+                        ImGui::EndTabBar();
                     }
-                    ImGui::EndChild();
                     ImGui::EndTabItem();
                 }
-            // the fourth: the program's own version and its update (star/update.h)
-            if (ImGui::BeginTabItem("Updates", nullptr, frames <= 2 && state.testPage == 3 ? ImGuiTabItemFlags_SetSelected : 0))
+            // the last: the program's own version and its update (star/update.h)
+            if (ImGui::BeginTabItem("Updates", nullptr, frames <= 2 && state.testPage == 4 ? ImGuiTabItemFlags_SetSelected : 0))
             {
                 if (ImGui::BeginChild("##list", ImVec2(0.0f, std::max(height - ImGui::GetFrameHeightWithSpacing(), px(state, 80.0f))), ImGuiChildFlags_None))
                 {
@@ -1391,7 +1422,8 @@ namespace star::launcher
         std::printf("[STAR] launcher: shown (disc image %s)\n", state.disc.empty() ? "none" : state.discProblem.empty() ? "ready" : "not usable");
         std::fflush(stdout);
         // Tests: STAR_LAUNCHER_SHOT=<file.png> saves the window's picture at frame 30 and then quits, or plays with
-        // STAR_LAUNCHER_PLAY=1; STAR_LAUNCHER_PAGE=1 opens Gameplay, 2 Experimental; STAR_LAUNCHER_SCROLL=<n> scrolls its list;
+        // STAR_LAUNCHER_PLAY=1; STAR_LAUNCHER_PAGE=1 opens Gameplay, 2 Experimental, 3 Debug, 4 Updates;
+        // STAR_LAUNCHER_SUBTAB=<n> the page's n-th sub-tab (0 = the first); STAR_LAUNCHER_SCROLL=<n> scrolls its list;
         // STAR_LAUNCHER_PRESET=<0-2, -1 = Custom> chooses a preset at frame 10; STAR_LAUNCHER_SET=<name>=<value> changes an
         // option then; STAR_LAUNCHER_CONTROLS=<tab 0-2, +10: Magic marked> opens the Controls screen at frame 3;
         // STAR_LAUNCHER_BIND=<action>=<input> puts an input into an action's first place at frame 10.
@@ -1399,6 +1431,8 @@ namespace star::launcher
         const bool testPlay = [] { const char *v = std::getenv("STAR_LAUNCHER_PLAY"); return v && *v == '1'; }();
         if (const char *v = std::getenv("STAR_LAUNCHER_PAGE"))
             state.testPage = std::atoi(v);
+        if (const char *v = std::getenv("STAR_LAUNCHER_SUBTAB"))
+            state.testSubTab = std::atoi(v);
         if (const char *v = std::getenv("STAR_LAUNCHER_SCROLL"))
             state.testScroll = static_cast<float>(std::atof(v));
         if (const char *v = std::getenv("STAR_LAUNCHER_PRESET"); v && *v)

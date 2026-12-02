@@ -630,6 +630,14 @@ setting is the STAR preset's value, so a fresh install starts on that preset. Th
 the file the same way (`options::withFallbacks`): the file's lines; the table's default for a setting without a
 line; and for a file from before 0.9.2 that names a preset, that preset as it is now (see "Presets" below).
 
+Pages and sub-tabs (2026-12-02): Graphics, Gameplay, Experimental and Debug, the same in the launcher and the F2
+menu. Graphics and Debug show their options in sub-tabs; there a setting's section is written `"<sub-tab>"` or
+`"<sub-tab>/<heading>"` (`options::subTabs`, `subTab`, `heading`): Graphics has Picture, Shadows and Effects (the CRT
+filter under Effects, with a CRT heading), Debug has Bug Reports and Testing. The launcher draws them from the table;
+the F2 menu's pages (`settings_menu.cpp`) are written out and follow the same order. Trilinear and 16x anisotropic
+filtering are settings of the Picture tab (`trilinear_filtering`, `anisotropic_filtering`; before, test switches of
+the F2 menu that were not saved).
+
 ### Widescreen and field of view (`widescreen`, `fov`; since 0.9.2)
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer
@@ -730,7 +738,8 @@ line; and for a file from before 0.9.2 that names a preset, that preset as it is
   (`GSRenderer.cpp`, `TvShader`), so all three present paths draw it (the kept pictures, a vsync's own,
   `PresentCurrentFrame`). The look and the number of lines go in the present constants' spare lanes
   (`DisplayConstantBuffer::SetCrt`, set by `GSDevice::SetCrt`). The settings: `crt_filter` = off / tv / trinitron /
-  jvc / pvm / ikegami / monitor / scanlines (`options::crtLook` gives the renderer's number, the option `crt`),
+  jvc / pvm / ikegami / scanlines (`options::crtLook` gives the renderer's number, the option `crt`; look 2, a plain
+  monitor, was taken out at the user's word and draws as 3),
   `crt_lines` = 224 / 448 (the option `crt_lines`, `pcsx2gs::g_crtBold`); both live in the F2 menu.
 - It follows the game's lines, not the screen's rows: `s_crt_lines` is the display's height in PS2 lines (448; a
   `[crt]` line in the log when it changes), halved by `crt_lines = 224`. PCSX2's own TV shaders do not: its
@@ -755,7 +764,6 @@ line; and for a file from before 0.9.2 that names a preset, that preset as it is
 | Look | Glass | Mask | Lines and edges | Colours |
 |---|---|---|---|---|
 | 1 TV | curved | slot, 3 px a triad at 1080p | soft (neighbours at 0.35 px, 25%), glow 12% | as the game |
-| 2 Monitor | flat | stripes | narrow beam, glow 5% | as the game |
 | 3 Scanlines | flat | none | beam only | as the game |
 | 4 Sony KV-27FS120 | flat (FD Trinitron WEGA, tube M68LNH050X) | aperture grille; pitch not published, about 0.75 mm taken (finer than the curved Trinitrons) | crisp edges: its velocity modulation cannot be turned off (-5%), glow 10% | a cool white (gains 0.95 / 1 / 1.12: toward the 9300 K of home sets) |
 | 5 JVC D-Series (AV-27D302 / 305) | curved (111 degrees) | slot 0.87 mm | "very sharp", its default sharpness rings (-10%), glow 12% | Standard mode's cool white, "reds overblown" (reds +10%) |
@@ -795,8 +803,12 @@ line; and for a file from before 0.9.2 that names a preset, that preset as it is
 
 ### The Debug page
 
-`debug_menu.cpp`: give items (into the carried list), jump to any map or a saved spot, spawn creatures where the
-view meets the ground. It calls the game's own functions from the game thread.
+Always there (since 2026-12-02; `settings_menu.cpp`, `drawDebugPage`), in sub-tabs: Bug Reports (the F1 recorder),
+then, with `debug_menu = on`, the debug tools, and Testing (the `debug_menu` switch and the renderer's test switches,
+which are not saved: in-between pictures moving objects, screen sync, downscale by averaging). The tools
+(`debug_menu.cpp`, `drawDebugTool`): Location Teleport (saved spots, then every map), Item Spawner (into the carried
+list), Creature Spawner (where the view meets the ground). They call the game's own functions from the game thread.
+`STAR_DEBUG_PAGE_FIRST=1` opens the menu's Debug page first, `=2` on its Creature Spawner tab.
 
 ## 6. Known issues
 
@@ -876,7 +888,7 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `STAR_SETTINGS=<file>` | Another settings file, so a test never touches the player's |
 | `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...` | The game's program changed as it is read: the refusal and its `[disc]` lines |
 | `STAR_UPDATE_API=<url>`, `STAR_UPDATE_AS=<version>`, `STAR_LAUNCHER_UPDATE=1` | The update: ask a test server, take itself for another version, click Update by itself |
-| `STAR_LAUNCHER_SHOT=<png>` (+ `_PAGE`, `_SCROLL`, `_PRESET`, `_SET`, `_CONTROLS`, `_BIND`, `_PAD`, `_JOY`, `_SHOT_AT`) | Pictures and actions in the launcher |
+| `STAR_LAUNCHER_SHOT=<png>` (+ `_PAGE` 0-4, `_SUBTAB`, `_SCROLL`, `_PRESET`, `_SET`, `_CONTROLS`, `_BIND`, `_PAD`, `_JOY`, `_SHOT_AT`) | Pictures and actions in the launcher |
 | `PS2X_TEST_JOYSTICK=<name>[\|<name>]` | A virtual controller SDL does not know (several: in that order) |
 | `STAR_JOY_TEST=<from>-<to>:<kind>:<index>:<value>,...` | Its buttons (kind 0), axes (1) and hat (2) by script, per game frame; `[joy]` lines |
 | `STAR_DEBUG_TEST=<frame>:give:<item>:<n>,<frame>:go:<map>:<x>:<y>:<z>,<frame>:creature:<kind>` | The Debug page's actions by script |

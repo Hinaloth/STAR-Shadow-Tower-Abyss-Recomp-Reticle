@@ -47,6 +47,14 @@ namespace star::options
                          kOnOff, true, "off", {"off", "off", "on"}});
             t.push_back({"fxaa", Page::Graphics, "Picture", "FXAA", "Smooths the jagged edges that are left. Softens the picture slightly.", kOnOff,
                          true, "on", {"off", "on", "on"}});
+            // (2026-12-02, the user's: in the launcher too. They were test switches of the F2 menu, not saved, and off.)
+            t.push_back({"trilinear_filtering", Page::Graphics, "Picture", "Trilinear filtering",
+                         "Textures blend into smaller copies of themselves with distance, so far-off floors and walls shimmer "
+                         "less (forced mipmaps; the game itself has none).",
+                         kOnOff, true, "off", {"off", "off", "off"}});
+            t.push_back({"anisotropic_filtering", Page::Graphics, "Picture", "16x anisotropic filtering",
+                         "Textures on floors and walls seen at a slant stay sharp instead of smeared.", kOnOff, true, "off",
+                         {"off", "off", "off"}});
             // (2026-11-26, the user's: "most people will be looking for a checkbox that says 60fps": Smooth motion became
             // Framerate, and In-between pictures shows only under Unlocked. The file keeps smooth_60fps = on / off.)
             t.push_back({"smooth_60fps", Page::Graphics, "Picture", "Framerate", "",
@@ -87,8 +95,9 @@ namespace star::options
             // (2026-12-02, the user's: a CRT filter under Graphics, the number of lines an option of its own ("I like the
             // way the TV with 224 lines look"), and looks after real sets the user named: their specs from crtdatabase.com
             // and Ikegami's brochure. The renderer's look numbers: crtLook below; the shader: present.glsl, ps_filter_crt.
-            // Off in every preset.)
-            t.push_back({"crt_filter", Page::Graphics, "CRT", "CRT filter",
+            // Off in every preset. Under Effects since the Graphics page has sub-tabs; the plain Monitor look taken out
+            // at the user's word, 2026-12-02.)
+            t.push_back({"crt_filter", Page::Graphics, "Effects/CRT", "CRT filter",
                          "Draws the picture as an old CRT screen shows it: its lines, the pattern of its phosphors and, for some, "
                          "the curve of its glass.",
                          {{"off", "Off"},
@@ -103,10 +112,9 @@ namespace star::options
                            "Sony's 14\" professional video monitor: a fine aperture grille, sharp lines and neutral colours."},
                           {"ikegami", "Ikegami TM14-20R",
                            "Ikegami's 14\" broadcast monitor: a fine dot mask, sharp lines and broadcast-standard colours."},
-                          {"monitor", "Monitor", "A plain sharp monitor: stripes and a flat screen."},
                           {"scanlines", "Scanlines only", "The lines alone, without a phosphor pattern or a curve."}},
                          false, "off", {"off", "off", "off"}});
-            t.push_back({"crt_lines", Page::Graphics, "CRT", "CRT lines", "",
+            t.push_back({"crt_lines", Page::Graphics, "Effects/CRT", "CRT lines", "",
                          {{"224", "224 (bold)", "Half the game's 448 lines, each twice as tall: bold lines that look even on any screen."},
                           {"448", "448 (fine)",
                            "One for each of the game's lines. On a 1080p screen they can show faint bands; best at 1440p and 4K."}},
@@ -166,19 +174,15 @@ namespace star::options
                          "How much the game's slow-downs of turning (ailments, a heavy load, some ground) apply to the mouse.",
                          {{"off", "Off"}, {"soft", "Softened (half speed becomes 71%)"}, {"full", "Full (as with a controller)"}}, false, "full",
                          {nullptr, nullptr, nullptr}});
-            t.push_back({"debug_menu", Page::Experimental, "Testing", "Debug page in the F2 menu",
-                         "Change settings, item spawner, creature spawner, location teleport, create teleport points.\n"
-                         "Also turns on two developer keys: F8 saves a memory dump (about 32 MB a press) and F10 saves one "
-                         "frame's drawing data, both into the program's folder.",
-                         kOnOff, true, "off", {nullptr, nullptr, nullptr}, true});
-            t.push_back({"record_pictures", Page::Experimental, "Bug reports", "Keep the last few seconds (F1 saves them)",
+            // (2026-12-02, the user's: the Bug reports and Testing sections of the Experimental page under a Debug page)
+            t.push_back({"record_pictures", Page::Debug, "Bug Reports", "Keep the last few seconds (F1 saves them)",
                          "Saw a glitch? Press F1 right away: the last few seconds of pictures are saved as a catch (the game pauses a "
                          "few seconds).",
                          kOnOff, true, "off", {nullptr, nullptr, nullptr}});
             // (2026-11-27, the user's: the catches had grown to 6.5 GB unnoticed. "a setting for how many F1 snapshots are
             // kept at a time, with a disclaimer about how much space each one takes up, how they can balloon in filesize,
             // and where they're stored")
-            t.push_back({"record_keep", Page::Experimental, "Bug reports", "F1 catches kept",
+            t.push_back({"record_keep", Page::Debug, "Bug Reports", "F1 catches kept",
                          "Each catch takes about 250 MB of disk space (512 uncompressed pictures), so they add up quickly: 10 "
                          "catches are 2.5 GB. When a new one is saved, the oldest beyond this number are deleted. They are stored "
                          "in the logs folder next to STAR.exe, as pictures_1, pictures_2, ...",
@@ -189,6 +193,13 @@ namespace star::options
                           {"20", "20 (5 GB)"},
                           {"0", "All (no limit)"}},
                          false, "5", {nullptr, nullptr, nullptr}});
+            // (since 2026-12-02 the Debug page is always there: this switch adds the tools' tabs to it)
+            t.push_back({"debug_menu", Page::Debug, "Testing", "Debug tools in the F2 menu",
+                         "Location teleport (with teleport points of your own), item spawner and creature spawner, as tabs of "
+                         "this page in the F2 menu.\n"
+                         "Also turns on two developer keys: F8 saves a memory dump (about 32 MB a press) and F10 saves one "
+                         "frame's drawing data, both into the program's folder.",
+                         kOnOff, true, "off", {nullptr, nullptr, nullptr}, true});
             return t;
         }
 
@@ -268,11 +279,43 @@ namespace star::options
         {
             const char *name;
             int look;
-        } kLooks[] = {{"tv", 1}, {"monitor", 2}, {"scanlines", 3}, {"trinitron", 4}, {"jvc", 5}, {"pvm", 6}, {"ikegami", 7}};
+        } kLooks[] = {{"tv", 1}, {"scanlines", 3}, {"trinitron", 4}, {"jvc", 5}, {"pvm", 6}, {"ikegami", 7}}; // (2: was Monitor)
         for (const auto &one : kLooks)
             if (name == one.name)
                 return one.look;
         return 0;
+    }
+
+    static bool hasSubTabs(Page page)
+    {
+        return page == Page::Graphics || page == Page::Debug;
+    }
+
+    std::string subTab(const Option &one)
+    {
+        if (!hasSubTabs(one.page))
+            return {};
+        const std::string section = one.section;
+        return section.substr(0, section.find('/'));
+    }
+
+    std::string heading(const Option &one)
+    {
+        const std::string section = one.section;
+        if (!hasSubTabs(one.page))
+            return section;
+        const size_t slash = section.find('/');
+        return slash == std::string::npos ? std::string() : section.substr(slash + 1);
+    }
+
+    std::vector<std::string> subTabs(Page page)
+    {
+        std::vector<std::string> tabs;
+        for (const Option &one : table())
+            if (one.page == page)
+                if (const std::string tab = subTab(one); !tab.empty() && std::find(tabs.begin(), tabs.end(), tab) == tabs.end())
+                    tabs.push_back(tab);
+        return tabs;
     }
 
     const char *choiceLabel(const Option &option, const std::string &value)

@@ -991,7 +991,7 @@ namespace star
             ui->end_disabled();
         }
 
-        void drawSpots(const Pcsx2GsUi *ui, Place here, bool known)
+        void drawSpots(const Pcsx2GsUi *ui, Place here, bool known, float listHeight)
         {
             ui->begin_disabled(known ? 0 : 1);
             if (ui->button("Save this spot"))
@@ -1011,7 +1011,7 @@ namespace star
                 places.insert(places.end(), g_own.begin(), g_own.end());
             }
             int forget = -1, ownIndex = 0;
-            if (ui->begin_child("places", 0.0f, 0.0f))
+            if (ui->begin_child("places", 0.0f, listHeight))
             {
                 for (size_t i = 0; i < places.size(); ++i)
                 {
@@ -1215,7 +1215,10 @@ namespace star
             ui->end_disabled();
         }
 
-        void drawDebug(const Pcsx2GsUi *ui)
+        bool g_toolsOn = false; // the setting debug_menu (installDebugMenu)
+
+        // The tools' common head: what they are, the last answer, where the player is (and the way back).
+        bool drawToolHead(const Pcsx2GsUi *ui, Place &here)
         {
             ui->text_note("For testing. These change the game's data: a jump restarts the area as loading a save does (its "
                           "creatures come back).");
@@ -1225,7 +1228,6 @@ namespace star
                     ui->text_colored(0xFF80FF80u, g_answer.c_str());
             }
             findTables();
-            Place here;
             const bool known = whereNow(here);
             {
                 char text[200];
@@ -1253,38 +1255,30 @@ namespace star
                     goTo(before, "where you were");
                 }
             }
-            if (ui->begin_tab_bar("##debug"))
-            {
-                // (STAR_DEBUG_PAGE_FIRST=2, tests: the Creatures tab first, so that a run which opens the menu draws it)
-                static const bool creaturesFirst = [] { const char *v = std::getenv("STAR_DEBUG_PAGE_FIRST"); return v && *v == '2'; }();
-                if (creaturesFirst && ui->begin_tab("Creatures "))
-                {
-                    drawCreatures(ui, here, known);
-                    ui->end_tab();
-                }
-                if (ui->begin_tab("Maps"))
-                {
-                    drawMaps(ui, here, known);
-                    ui->end_tab();
-                }
-                if (ui->begin_tab("Saved spots"))
-                {
-                    drawSpots(ui, here, known);
-                    ui->end_tab();
-                }
-                if (ui->begin_tab("Items"))
-                {
-                    drawItems(ui, known);
-                    ui->end_tab();
-                }
-                if (ui->begin_tab("Creatures"))
-                {
-                    drawCreatures(ui, here, known);
-                    ui->end_tab();
-                }
-                ui->end_tab_bar();
-            }
+            return known;
         }
+    }
+
+    bool debugToolsOn()
+    {
+        return g_toolsOn;
+    }
+
+    void drawDebugTool(const Pcsx2GsUi *ui, DebugTool tool)
+    {
+        Place here;
+        const bool known = drawToolHead(ui, here);
+        if (tool == DebugTool::Teleport)
+        {
+            ui->separator_text("Saved spots");
+            drawSpots(ui, here, known, 170.0f);
+            ui->separator_text("Maps");
+            drawMaps(ui, here, known);
+        }
+        else if (tool == DebugTool::Items)
+            drawItems(ui, known);
+        else
+            drawCreatures(ui, here, known);
     }
 
     void debugMenuGameThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint64_t frame)
@@ -1574,12 +1568,8 @@ namespace star
         }
         if (enabled)
         {
-            ps2x::menu::addPanel("Debug", &drawDebug);
-            // STAR_DEBUG_PAGE_FIRST=1 (tests): the page as the menu's first tab, so that a run which opens the menu
-            // by itself (PS2X_GAME_MENU_OPEN_AT) draws it
-            if (const char *first = std::getenv("STAR_DEBUG_PAGE_FIRST"); first && (*first == '1' || *first == '2'))
-                ps2x::menu::setTabOrder({"Debug"});
-            std::printf("[STAR option] debug page: on%c", 10);
+            g_toolsOn = true; // (the Debug page's tool tabs; the page itself is settings_menu.cpp's)
+            std::printf("[STAR option] debug tools: on%c", 10);
         }
     }
 }

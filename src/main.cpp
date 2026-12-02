@@ -278,6 +278,17 @@ namespace
                     setting = value == "hold" ? "1" : "0";
                 }
             }
+            else if (name == "trilinear_filtering" || name == "anisotropic_filtering")
+            {
+                // on / off: the renderer's trilinear filtering forced (2; -1 = as the game asks), 16x anisotropic (16; 0 = none)
+                if (const char *flag = onOff(value))
+                {
+                    const bool on = *flag == '1';
+                    const bool trilinear = name == "trilinear_filtering";
+                    variable = trilinear ? "PS2X_PCSX2_TRILINEAR" : "PS2X_PCSX2_ANISOTROPY";
+                    setting = trilinear ? (on ? "2" : "-1") : (on ? "16" : "0");
+                }
+            }
             else if (name == "crt_filter")
             {
                 // off, or one of the CRT filter's looks (options.cpp): the renderer's number for it

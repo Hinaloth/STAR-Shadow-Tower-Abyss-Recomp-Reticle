@@ -1,6 +1,7 @@
 #include "star/live_settings.h"
 #include "star/options.h"
 #include "star/bindings.h"
+#include "star/debug_menu.h"
 
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_game_menu.h"
@@ -58,6 +59,8 @@ namespace star
                 {"resolution", std::to_string(s.resolution.load())},
                 {"widescreen", s.wideScreen.load() ? "on" : "off"},
                 {"fxaa", s.fxaa.load() ? "on" : "off"},
+                {"trilinear_filtering", s.trilinear.load() ? "on" : "off"},
+                {"anisotropic_filtering", s.anisotropic.load() ? "on" : "off"},
                 {"smooth_60fps", s.smooth60.load() ? "on" : "off"},
                 {"smooth_pictures", s.pictureEvery.load() > 0 ? std::to_string(s.pictureEvery.load()) : std::string("auto")},
                 {"flicker_filter", s.flickerFilter.load() ? "on" : "off"},
@@ -121,10 +124,12 @@ namespace star
             const options::Option &at(const char *key)
             {
                 const options::Option &one = options::option(key);
-                if (section != one.section)
+                // (in a sub-tab: the heading under it, if any; elsewhere the section, as before)
+                if (const std::string head = options::heading(one); section != head)
                 {
-                    section = one.section;
-                    ui->separator_text(one.section);
+                    section = head;
+                    if (!head.empty())
+                        ui->separator_text(head.c_str());
                 }
                 return one;
             }
@@ -198,143 +203,144 @@ namespace star
             ui->text_disabled(saved.empty() ? "Changes apply at once and are kept for next time." : saved.c_str());
         }
 
-        // GS thread, while the menu is open.
+        // GS thread, while the menu is open. (2026-12-02, the user's: in sub-tabs, Picture, Shadows and Effects, the CRT
+        // filter under Effects, as in the launcher. The renderer's test switches went to the Debug page's Testing tab;
+        // trilinear and anisotropic filtering became settings of the Picture tab.)
         void drawGraphics(const Pcsx2GsUi *ui)
         {
             LiveSettings &s = live();
             bool changed = false;
-            Page page{ui, {}};
-
-            int resolution = s.resolution.load() - 1;
-            if (resolution < 0 || resolution > 5)
-                resolution = 0;
-            if (page.combo("resolution", resolution, 320.0f))
+            if (ui->begin_tab_bar("##graphics"))
             {
-                s.resolution.store(resolution + 1);
-                GSPcsx2Backend::SetScale(static_cast<float>(resolution + 1));
-                changed = true;
-            }
-            bool wide = s.wideScreen.load();
-            if (page.toggle("widescreen", wide))
-            {
-                s.wideScreen.store(wide); // (game_fixes.cpp: the game's screen mode; frame_double.cpp: the picture's shape)
-                changed = true;
-            }
-            bool fxaa = s.fxaa.load();
-            if (page.toggle("fxaa", fxaa))
-            {
-                s.fxaa.store(fxaa);
-                GSPcsx2Backend::SetOption("fxaa", fxaa ? "1" : "0");
-                changed = true;
-            }
-            int framerate = s.smooth60.load() ? 1 : 0; // (30fps, Unlocked)
-            if (page.combo("smooth_60fps", framerate, 320.0f))
-            {
-                s.smooth60.store(framerate == 1);
-                changed = true;
-            }
-            if (s.smooth60.load()) // (In-between pictures: only under Unlocked, as in the launcher)
-            {
-                int every = std::clamp(s.pictureEvery.load(), 0, 4); // (0 = auto: the table's first choice)
-                if (page.combo("smooth_pictures", every, 360.0f))
+                if (ui->begin_tab("Picture"))
                 {
-                    s.pictureEvery.store(every);
-                    changed = true;
+                    Page page{ui, {}};
+                    int resolution = s.resolution.load() - 1;
+                    if (resolution < 0 || resolution > 5)
+                        resolution = 0;
+                    if (page.combo("resolution", resolution, 320.0f))
+                    {
+                        s.resolution.store(resolution + 1);
+                        GSPcsx2Backend::SetScale(static_cast<float>(resolution + 1));
+                        changed = true;
+                    }
+                    bool wide = s.wideScreen.load();
+                    if (page.toggle("widescreen", wide))
+                    {
+                        s.wideScreen.store(wide); // (game_fixes.cpp: the game's screen mode; frame_double.cpp: the picture's shape)
+                        changed = true;
+                    }
+                    bool fxaa = s.fxaa.load();
+                    if (page.toggle("fxaa", fxaa))
+                    {
+                        s.fxaa.store(fxaa);
+                        GSPcsx2Backend::SetOption("fxaa", fxaa ? "1" : "0");
+                        changed = true;
+                    }
+                    bool trilinear = s.trilinear.load(); // (the renderer's TriFilter: 2 forced, -1 as the game asks)
+                    if (page.toggle("trilinear_filtering", trilinear))
+                    {
+                        s.trilinear.store(trilinear);
+                        GSPcsx2Backend::SetOption("trilinear", trilinear ? "2" : "-1");
+                        changed = true;
+                    }
+                    bool anisotropic = s.anisotropic.load();
+                    if (page.toggle("anisotropic_filtering", anisotropic))
+                    {
+                        s.anisotropic.store(anisotropic);
+                        GSPcsx2Backend::SetOption("anisotropy", anisotropic ? "16" : "0");
+                        changed = true;
+                    }
+                    int framerate = s.smooth60.load() ? 1 : 0; // (30fps, Unlocked)
+                    if (page.combo("smooth_60fps", framerate, 320.0f))
+                    {
+                        s.smooth60.store(framerate == 1);
+                        changed = true;
+                    }
+                    if (s.smooth60.load()) // (In-between pictures: only under Unlocked, as in the launcher)
+                    {
+                        int every = std::clamp(s.pictureEvery.load(), 0, 4); // (0 = auto: the table's first choice)
+                        if (page.combo("smooth_pictures", every, 360.0f))
+                        {
+                            s.pictureEvery.store(every);
+                            changed = true;
+                        }
+                    }
+                    char now[160];
+                    const int hz = s.screenHz100.load(), pictures = s.pictures100.load();
+                    if (hz > 0 && s.smooth60.load())
+                        std::snprintf(now, sizeof(now), "Now: %.0f pictures a second on a %.0f Hz screen (in 3D scenes).", pictures / 100.0, hz / 100.0);
+                    else
+                        std::snprintf(now, sizeof(now), "Now: the game's own 30 pictures a second.");
+                    ui->text_disabled(now);
+                    ui->end_tab();
                 }
+                if (ui->begin_tab("Shadows"))
+                {
+                    Page page{ui, {}};
+                    bool shadows = s.sharpShadows.load();
+                    if (page.toggle("sharp_shadows", shadows))
+                    {
+                        s.sharpShadows.store(shadows);
+                        GSPcsx2Backend::SetOption("target_boost", shadows ? "2.5" : "1");
+                        changed = true;
+                    }
+                    bool near = s.nearShadows.load();
+                    if (page.toggle("near_shadows", near))
+                    {
+                        s.nearShadows.store(near);
+                        changed = true;
+                    }
+                    int self = s.noSelfShadow.load() ? 1 : 0; // (the table's choices: "on" = as the game draws them, "off" = none)
+                    if (page.combo("self_shadows", self, 320.0f))
+                    {
+                        s.noSelfShadow.store(self == 1);
+                        GSPcsx2Backend::SetOption("no_self_shadow", self == 1 ? "1" : "0");
+                        changed = true;
+                    }
+                    bool walls = s.shadowWalls.load();
+                    if (page.toggle("shadow_walls", walls))
+                    {
+                        s.shadowWalls.store(walls);
+                        GSPcsx2Backend::SetOption("shadow_walls", walls ? "1" : "0");
+                        changed = true;
+                    }
+                    ui->end_tab();
+                }
+                if (ui->begin_tab("Effects"))
+                {
+                    Page page{ui, {}};
+                    bool filter = s.flickerFilter.load();
+                    if (page.toggle("flicker_filter", filter))
+                    {
+                        s.flickerFilter.store(filter);
+                        changed = true;
+                    }
+                    bool glow = s.glow.load();
+                    if (page.toggle("glow", glow))
+                    {
+                        s.glow.store(glow);
+                        changed = true;
+                    }
+                    int crt = s.crtChoice.load();
+                    if (page.combo("crt_filter", crt, 320.0f))
+                    {
+                        s.crtChoice.store(crt);
+                        const options::Option &one = options::option("crt_filter");
+                        GSPcsx2Backend::SetOption("crt", std::to_string(options::crtLook(one.choices[static_cast<size_t>(crt)].value)).c_str());
+                        changed = true;
+                    }
+                    int lines = s.crtBold.load() ? 0 : 1; // (224, 448)
+                    if (page.combo("crt_lines", lines, 320.0f))
+                    {
+                        s.crtBold.store(lines == 0);
+                        GSPcsx2Backend::SetOption("crt_lines", lines == 0 ? "224" : "448");
+                        changed = true;
+                    }
+                    ui->end_tab();
+                }
+                ui->end_tab_bar();
             }
-            {
-                char now[160];
-                const int hz = s.screenHz100.load(), pictures = s.pictures100.load();
-                if (hz > 0 && s.smooth60.load())
-                    std::snprintf(now, sizeof(now), "Now: %.0f pictures a second on a %.0f Hz screen (in 3D scenes).", pictures / 100.0, hz / 100.0);
-                else
-                    std::snprintf(now, sizeof(now), "Now: the game's own 30 pictures a second.");
-                ui->text_disabled(now);
-            }
-
-            bool shadows = s.sharpShadows.load();
-            if (page.toggle("sharp_shadows", shadows))
-            {
-                s.sharpShadows.store(shadows);
-                GSPcsx2Backend::SetOption("target_boost", shadows ? "2.5" : "1");
-                changed = true;
-            }
-            bool near = s.nearShadows.load();
-            if (page.toggle("near_shadows", near))
-            {
-                s.nearShadows.store(near);
-                changed = true;
-            }
-            int self = s.noSelfShadow.load() ? 1 : 0; // (the table's choices: "on" = as the game draws them, "off" = none)
-            if (page.combo("self_shadows", self, 320.0f))
-            {
-                s.noSelfShadow.store(self == 1);
-                GSPcsx2Backend::SetOption("no_self_shadow", self == 1 ? "1" : "0");
-                changed = true;
-            }
-            bool walls = s.shadowWalls.load();
-            if (page.toggle("shadow_walls", walls))
-            {
-                s.shadowWalls.store(walls);
-                GSPcsx2Backend::SetOption("shadow_walls", walls ? "1" : "0");
-                changed = true;
-            }
-
-            bool filter = s.flickerFilter.load();
-            if (page.toggle("flicker_filter", filter))
-            {
-                s.flickerFilter.store(filter);
-                changed = true;
-            }
-            bool glow = s.glow.load();
-            if (page.toggle("glow", glow))
-            {
-                s.glow.store(glow);
-                changed = true;
-            }
-
-            int crt = s.crtChoice.load();
-            if (page.combo("crt_filter", crt, 320.0f))
-            {
-                s.crtChoice.store(crt);
-                const options::Option &one = options::option("crt_filter");
-                GSPcsx2Backend::SetOption("crt", std::to_string(options::crtLook(one.choices[static_cast<size_t>(crt)].value)).c_str());
-                changed = true;
-            }
-            int lines = s.crtBold.load() ? 0 : 1; // (224, 448)
-            if (page.combo("crt_lines", lines, 320.0f))
-            {
-                s.crtBold.store(lines == 0);
-                GSPcsx2Backend::SetOption("crt_lines", lines == 0 ? "224" : "448");
-                changed = true;
-            }
-
-            ui->separator_text("Testing (not saved)");
-            int objects = s.moveObjects.load() ? 1 : 0;
-            if (ui->checkbox("In-between pictures move objects too", &objects))
-                s.moveObjects.store(objects != 0);
-            ui->text_note("Off: only the camera moves in the in-between pictures.");
-
-            // How pictures are handed to the screen (the renderer's "vsync" option: 2 = the newest picture at each
-            // refresh, 0 = at once, which lets a G-SYNC / FreeSync screen follow the game's 60 a second, 1 = wait).
-            static const char *const kSync[] = {"Newest picture at each refresh (default)", "At once (G-SYNC / FreeSync; tears on other screens)",
-                                                "Wait for each refresh"};
-            static const char *const kSyncValue[] = {"2", "0", "1"};
-            static int sync = 0;
-            ui->set_next_width(420.0f);
-            if (ui->combo("Screen sync", &sync, kSync, 3))
-                GSPcsx2Backend::SetOption("vsync", kSyncValue[sync]);
-            static int area = 1;
-            if (ui->checkbox("Downscale by averaging", &area))
-                GSPcsx2Backend::SetOption("present_area", area ? "1" : "0");
-            ui->text_note("When the picture is larger than the window. Off: one bilinear sample, as in PCSX2.");
-            // Texture filtering of the renderer (PCSX2's): the game itself uses plain bilinear without mip levels.
-            static int trilinear = 0, anisotropic = 0;
-            if (ui->checkbox("Trilinear filtering (forced mipmaps)", &trilinear))
-                GSPcsx2Backend::SetOption("trilinear", trilinear ? "2" : "-1");
-            if (ui->checkbox("16x anisotropic filtering", &anisotropic))
-                GSPcsx2Backend::SetOption("anisotropy", anisotropic ? "16" : "0");
-
             if (changed)
                 save();
             savedLine(ui);
@@ -647,23 +653,39 @@ namespace star
                 changed = true;
             }
 
-            // read at start-up (debug_menu.cpp adds its page then): written for the next start
-            bool debug = s.debugMenu.load();
-            if (page.toggle("debug_menu", debug))
-            {
-                s.debugMenu.store(debug);
-                changed = true;
-            }
-            ui->text_note("Takes effect the next time STAR starts.");
+            if (changed)
+                save();
+            savedLine(ui);
+        }
 
-            bool record = s.recordPictures.load();
-            if (page.toggle("record_pictures", record))
+        // STAR 2026-12-02 (the user's: the Testing and Bug reports sections of the Experimental page under a Debug page,
+        // in sub-tabs with the debug tools: Bug Reports, Location Teleport, Item Spawner, Creature Spawner). Always there;
+        // the tools' tabs only with the setting debug_menu (debug_menu.cpp draws them). The Testing tab: that setting and
+        // the renderer's test switches (not saved), which were at the bottom of the Graphics page.
+        void drawDebugPage(const Pcsx2GsUi *ui)
+        {
+            LiveSettings &s = live();
+            bool changed = false;
+            if (!ui->begin_tab_bar("##debugPage"))
+                return;
+            const bool tools = debugToolsOn();
+            // (STAR_DEBUG_PAGE_FIRST=2, tests: the Creature Spawner tab first, so that a run which opens the menu draws it)
+            static const bool creaturesFirst = [] { const char *v = std::getenv("STAR_DEBUG_PAGE_FIRST"); return v && *v == '2'; }();
+            if (tools && creaturesFirst && ui->begin_tab("Creature Spawner "))
             {
-                s.recordPictures.store(record);
-                GSPcsx2Backend::SetOption("ring", record ? "1" : "0");
-                changed = true;
+                drawDebugTool(ui, DebugTool::Creatures);
+                ui->end_tab();
             }
+            if (ui->begin_tab("Bug Reports"))
             {
+                Page page{ui, {}};
+                bool record = s.recordPictures.load();
+                if (page.toggle("record_pictures", record))
+                {
+                    s.recordPictures.store(record);
+                    GSPcsx2Backend::SetOption("ring", record ? "1" : "0");
+                    changed = true;
+                }
                 const options::Option &keepOption = options::option("record_keep");
                 int keep = options::choiceIndex(keepOption, std::to_string(s.recordKeep.load()));
                 if (keep < 0)
@@ -674,11 +696,63 @@ namespace star
                     g_ps2xLastPicturesKeep.store(s.recordKeep.load());
                     changed = true;
                 }
+                savedLine(ui);
+                ui->end_tab();
             }
+            if (tools)
+            {
+                if (ui->begin_tab("Location Teleport"))
+                {
+                    drawDebugTool(ui, DebugTool::Teleport);
+                    ui->end_tab();
+                }
+                if (ui->begin_tab("Item Spawner"))
+                {
+                    drawDebugTool(ui, DebugTool::Items);
+                    ui->end_tab();
+                }
+                if (ui->begin_tab("Creature Spawner"))
+                {
+                    drawDebugTool(ui, DebugTool::Creatures);
+                    ui->end_tab();
+                }
+            }
+            if (ui->begin_tab("Testing"))
+            {
+                Page page{ui, {}};
+                // read at start-up (debug_menu.cpp, the tools' tabs): written for the next start
+                bool debug = s.debugMenu.load();
+                if (page.toggle("debug_menu", debug))
+                {
+                    s.debugMenu.store(debug);
+                    changed = true;
+                }
+                ui->text_note("Takes effect the next time STAR starts.");
 
+                ui->separator_text("Renderer tests (not saved)");
+                int objects = s.moveObjects.load() ? 1 : 0;
+                if (ui->checkbox("In-between pictures move objects too", &objects))
+                    s.moveObjects.store(objects != 0);
+                ui->text_note("Off: only the camera moves in the in-between pictures.");
+                // How pictures are handed to the screen (the renderer's "vsync" option: 2 = the newest picture at each
+                // refresh, 0 = at once, which lets a G-SYNC / FreeSync screen follow the game's 60 a second, 1 = wait).
+                static const char *const kSync[] = {"Newest picture at each refresh (default)", "At once (G-SYNC / FreeSync; tears on other screens)",
+                                                    "Wait for each refresh"};
+                static const char *const kSyncValue[] = {"2", "0", "1"};
+                static int sync = 0;
+                ui->set_next_width(420.0f);
+                if (ui->combo("Screen sync", &sync, kSync, 3))
+                    GSPcsx2Backend::SetOption("vsync", kSyncValue[sync]);
+                static int area = 1;
+                if (ui->checkbox("Downscale by averaging", &area))
+                    GSPcsx2Backend::SetOption("present_area", area ? "1" : "0");
+                ui->text_note("When the picture is larger than the window. Off: one bilinear sample, as in PCSX2.");
+                savedLine(ui);
+                ui->end_tab();
+            }
+            ui->end_tab_bar();
             if (changed)
                 save();
-            savedLine(ui);
         }
     }
 
@@ -705,6 +779,13 @@ namespace star
             s.resolution.store(value >= 1 && value <= 8 ? value : 1);
         }
         s.fxaa.store(envOn("PS2X_PCSX2_FXAA", false));
+        {
+            // (main.cpp from the settings file: trilinear 2 = forced, anisotropy 16)
+            const char *trilinear = std::getenv("PS2X_PCSX2_TRILINEAR");
+            s.trilinear.store(trilinear && std::atoi(trilinear) == 2);
+            const char *anisotropy = std::getenv("PS2X_PCSX2_ANISOTROPY");
+            s.anisotropic.store(anisotropy && std::atoi(anisotropy) > 1);
+        }
         s.wideScreen.store(envOn("STAR_WIDESCREEN", false));
         if (const char *fov = std::getenv("STAR_FOV"); fov && *fov)
             s.fovDegrees.store(std::clamp(std::atoi(fov), 40, 150));
@@ -766,10 +847,14 @@ namespace star
         ps2x::menu::addPanel("Graphics", &drawGraphics);
         ps2x::menu::addPanel("Gameplay", &drawGameplay);
         ps2x::menu::addPanel("Experimental", &drawExperimental);
+        ps2x::menu::addPanel("Debug", &drawDebugPage);
         // STAR_MENU_PAGE_FIRST=<page> (tests): that page as the first tab ("Gameplay", "Experimental"), so that a run
         // which opens the menu by itself (PS2X_GAME_MENU_OPEN_AT) draws it
         if (const char *first = std::getenv("STAR_MENU_PAGE_FIRST"); first && *first)
             ps2x::menu::setTabOrder({first});
+        // STAR_DEBUG_PAGE_FIRST=1 or 2 (tests): the Debug page as the menu's first tab (2: on its Creature Spawner tab)
+        if (const char *first = std::getenv("STAR_DEBUG_PAGE_FIRST"); first && (*first == '1' || *first == '2'))
+            ps2x::menu::setTabOrder({"Debug"});
         // STAR_F2_CONTROLS=1 (tests): the Experimental page opens on its Controls screen
         if (const char *v = std::getenv("STAR_F2_CONTROLS"); v && *v == '1')
             g_controls.open = true;

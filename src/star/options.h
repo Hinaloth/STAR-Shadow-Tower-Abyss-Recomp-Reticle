@@ -23,6 +23,7 @@ namespace star::options
         Graphics,
         Gameplay,
         Experimental, // (2026-11-26, the user's: mouse and keyboard, the Debug page, the F1 recorder)
+        Debug,        // (2026-12-02, the user's: the F1 recorder and the debug tools' switch, from Experimental)
     };
     // A page's own note, shown at its top in the launcher (nullptr = none).
     const char *pageNote(Page page);
@@ -74,6 +75,13 @@ namespace star::options
     // The CRT filter's look for its name in the settings file (crt_filter): the renderer's number (the option "crt",
     // present.glsl ps_filter_crt); 0 for off or a name it does not know.
     int crtLook(const std::string &name);
+    // Sub-tabs (2026-12-02, the user's): the Graphics and Debug pages show their options in sub-tabs, in the launcher and
+    // the F2 menu; there a section is written "<sub-tab>" or "<sub-tab>/<heading>". subTabs: a page's, in the table's
+    // order (none: a page without sub-tabs); subTab: an option's ("" on a page without); heading: the heading drawn above
+    // it ("" = none; on a page without sub-tabs, its section).
+    std::vector<std::string> subTabs(Page page);
+    std::string subTab(const Option &one);
+    std::string heading(const Option &one);
 
     struct Preset
     {

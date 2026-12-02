@@ -412,7 +412,7 @@ void ps_filter_lottes()
 // screen with few pixels per line shows the lines fainter rather than in bands. The light the mask and the gaps
 // between the lines take is given back (the game is a dark one); bright parts roll off instead of clipping.
 // The looks (u_crt_look; crt_look below holds their values):
-//   1 TV: a home set: soft, slot mask, glow, curved.   2 Monitor: sharper lines, stripes, flat.   3 Scanlines only.
+//   1 TV: a home set: soft, slot mask, glow, curved.   3 Scanlines only.   (2 was a plain monitor, taken out: it draws as 3.)
 //   4 Sony KV-27FS120 (FD Trinitron WEGA, 27"): flat glass, aperture grille (pitch not published: about 0.75 mm),
 //     crisp edges (its velocity modulation, which cannot be turned off), the cool white of a home set.
 //   5 JVC D-Series (AV-27D302/305, 27"): curved glass, slot mask 0.87 mm, very sharp with a little ringing (its
@@ -550,10 +550,6 @@ CrtLook crt_look(int look)
 	{
 		L.warp = vec2(0.03, 0.04); L.corner = 0.03; L.sharp = 0.34; L.hoff = 0.35; L.hside = 0.25; L.glow = 0.12;
 		L.mask = 2; L.dark = 0.65;
-	}
-	else if (look == 2) // monitor
-	{
-		L.sharp = 0.26; L.glow = 0.05; L.mask = 1; L.dark = 0.55;
 	}
 	else if (look == 4) // Sony KV-27FS120
 	{

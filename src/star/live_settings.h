@@ -13,6 +13,8 @@ namespace star
     {
         std::atomic<int> resolution{1};         // rendering resolution, a multiple of 640x448
         std::atomic<bool> fxaa{false};
+        std::atomic<bool> trilinear{false};     // the renderer's trilinear filtering forced (trilinear_filtering)
+        std::atomic<bool> anisotropic{false};   // 16x anisotropic filtering (anisotropic_filtering)
         std::atomic<bool> nearShadows{false};   // creature shadows kept up close (shadow_volumes.cpp; STAR_NEAR_SHADOWS)
         std::atomic<bool> shadowWalls{false};   // creature shadows stop at walls (shadow_volumes.cpp; STAR_SHADOW_WALLS)
         std::atomic<bool> lateInput{false};     // the pads read one field later (game_fixes.cpp; STAR_LATE_INPUT)
