@@ -63,8 +63,8 @@ The main files of `src/star/`:
 | `shadow_volumes.cpp` | Creature shadows up close, and the data for "shadows stop at walls" |
 | `bindings.cpp` | Rebindable mouse and keyboard controls |
 | `options.cpp` | One table of every setting: label, note, choices, default, presets. The launcher and the F2 menu both draw from it |
-| `settings_menu.cpp` | The in-game F2 pages (Graphics, Gameplay, Experimental) |
-| `debug_menu.cpp` | The F2 Debug page: items, creatures, jumps between maps |
+| `settings_menu.cpp` | The in-game F2 pages (Graphics, Gameplay, Experimental, Debug) |
+| `debug_menu.cpp` | The F2 Debug page's tools: items, creatures, jumps between maps |
 | `launcher.cpp` | The launcher window (ImGui on the game's own window) |
 
 Disc contents, for orientation: `SLPS_252.17` (program), `IOPRP250.IMG` (IOP update), `TARGET\STAZ.STZ` (all game

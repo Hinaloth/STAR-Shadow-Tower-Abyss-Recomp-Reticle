@@ -57,11 +57,11 @@ Your choices are kept in `STAR settings.ini` next to the program.
 
 | Key | What it does |
 |---|---|
-| F2 | The in-game menu: Graphics, Gameplay, Experimental |
+| F2 | The in-game menu: Graphics, Gameplay, Experimental, Debug |
 | F5 / F9 | Save state / load state |
 | F11 | Full screen |
 | F3 | Framerate display |
-| F1 | Save the last few seconds of pictures for a bug report (when switched on under Experimental) |
+| F1 | Save the last few seconds of pictures for a bug report (when switched on under Debug > Bug Reports) |
 
 A controller works as it does on the PS2. For mouse and keyboard, the controls are listed, and can be changed,
 under Experimental > Change controls.
@@ -84,6 +84,9 @@ new folder and copy `memcards`, `states` and `STAR settings.ini` from the old fo
   prepared. Later runs are smooth.
 - Menus and movies stay at the game's own framerate; only 3D scenes get in-between pictures.
 - On a second monitor with a different refresh rate than the main one, motion can be uneven.
+- Hardware-monitoring programs that read the graphics card's sensors about once a second (MSI Afterburner, NZXT CAM,
+  Rainmeter skins and the like) can make pictures stall for a few milliseconds once a second. On a 60 Hz screen STAR
+  leaves room for this, which adds some delay; closing such programs avoids it.
 - The game's own creature self-shadows are faulty. The Remastered and STAR presets hide them.
 - Widescreen is 16:9 only. Menus, shops and text stay in the middle of the screen in their 4:3 layout, and the
   opening movie stays a 4:3 film.
@@ -97,7 +100,7 @@ Open an issue with that file and a description of what happened and where. The l
 its driver, your screen's resolution and refresh rate and your STAR settings, which is what finding a bug needs. It
 holds no folder names from your PC.
 
-For something that flickers once and will not repeat, switch on "Keep the last few seconds" under Experimental and
+For something that flickers once and will not repeat, switch on "Keep the last few seconds" under Debug > Bug Reports and
 press F1 right after it happens; the pictures are saved in `logs\pictures_<number>`, with the settings as they were
 at that moment.
 
