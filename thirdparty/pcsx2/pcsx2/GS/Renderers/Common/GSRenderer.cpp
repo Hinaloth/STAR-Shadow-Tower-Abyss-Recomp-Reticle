@@ -108,6 +108,24 @@ static constexpr std::array<PresentShader, 8> s_tv_shader_indices = {
 	PresentShader::COMPLEX_FILTER, PresentShader::LOTTES_FILTER,
 	PresentShader::SUPERSAMPLE_4xRGSS, PresentShader::SUPERSAMPLE_AUTO};
 
+// pcsx2gs (STAR 2026-12-02): GSConfig.TVShader 8 to 14 are STAR's CRT looks 1 to 7 (the option "crt": one shader,
+// ps_filter_crt; the look and the number of lines go in its constants). s_crt_lines: the game picture's height (448),
+// taken at each vsync's present; the option crt_lines = 224 draws half as many lines, each twice as tall (bold).
+namespace pcsx2gs { extern std::atomic<bool> g_crtBold; } // compat/Bridge.cpp
+static constexpr u32 kCrtLooks = 7;
+static float s_crt_lines = 448.0f;
+static PresentShader TvShader()
+{
+	const u32 index = GSConfig.TVShader;
+	if (index >= 8 && index < 8 + kCrtLooks)
+	{
+		const bool bold = pcsx2gs::g_crtBold.load(std::memory_order_relaxed) && s_crt_lines >= 300.0f;
+		g_gs_device->SetCrt(bold ? s_crt_lines * 0.5f : s_crt_lines, static_cast<float>(index - 7));
+		return PresentShader::CRT;
+	}
+	return s_tv_shader_indices[index < s_tv_shader_indices.size() ? index : 0];
+}
+
 static std::deque<std::thread> s_screenshot_threads;
 static std::mutex s_screenshot_threads_mutex;
 
@@ -700,6 +718,22 @@ static void DumpPresented(GSTexture* shown, GSTexture* current, const GSVector4&
 	++s_present;
 	if (s_present < dump.first || s_present > dump.last)
 		return;
+	// STAR 2026-12-02: PS2X_PCSX2_PRESENT_DUMP_SHADED=1: the picture through the present's TV shader (the CRT looks),
+	// in a picture of the window's size, as the window gets it.
+	static const bool shaded = [] { const char* v = std::getenv("PS2X_PCSX2_PRESENT_DUMP_SHADED"); return v && *v == '1'; }();
+	if (shaded)
+	{
+		GSTexture* const src = shown ? shown : current;
+		const GSVector4 uv = shown ? GSVector4(0.0f, 0.0f, 1.0f, 1.0f) : src_uv;
+		GSTexture* const rt = src ? g_gs_device->CreateRenderTarget(g_gs_device->GetWindowWidth(), g_gs_device->GetWindowHeight(), GSTexture::Format::Color, true) : nullptr;
+		if (rt)
+		{
+			g_gs_device->PresentRect(src, uv, rt, draw_rect, TvShader(), 0.0f, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+			rt->Save(dump.folder + "/present-" + std::to_string(s_present) + tag + ".png");
+			g_gs_device->Recycle(rt);
+		}
+		return;
+	}
 	GSTexture* temp = nullptr;
 	if (!shown && current)
 	{
@@ -1133,7 +1167,7 @@ void GSRenderer::PresentKept(const KeptEntry& entry, int hold)
 		const u64 current_time = Common::Timer::GetCurrentValue();
 		const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
 		g_gs_device->PresentRect(tex, GSVector4(0.0f, 0.0f, 1.0f, 1.0f), nullptr, entry.picture->draw_rect,
-			s_tv_shader_indices[GSConfig.TVShader], shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+			TvShader(), shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
 		EndPresentFrame();
 		pcsx2gs::NotePresented();
 		// the log: e = the present call of the picture above has returned
@@ -1447,6 +1481,13 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				const float upscale = std::max(GetUpscaleMultiplier(), 0.01f);
 				pcsx2gs::SetPresentRect(draw_rect.x, draw_rect.y, draw_rect.z, draw_rect.w,
 					static_cast<float>(m_real_size.x) / upscale, static_cast<float>(m_real_size.y) / upscale);
+				// (STAR: the CRT looks follow the game's own lines; a line in the log when that number changes)
+				const float crt_lines = std::round(static_cast<float>(m_real_size.y) / upscale);
+				if (crt_lines >= 100.0f && crt_lines != s_crt_lines)
+				{
+					std::fprintf(stderr, "[crt] the game's picture: %.0f lines\n", crt_lines);
+					s_crt_lines = crt_lines;
+				}
 			}
 
 			if (GSConfig.CASMode != GSCASMode::Disabled)
@@ -1523,7 +1564,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
 
 				g_gs_device->PresentRect(shrunk ? shrunk : current, shrunk ? GSVector4(0.0f, 0.0f, 1.0f, 1.0f) : src_uv, nullptr, draw_rect,
-					s_tv_shader_indices[GSConfig.TVShader], shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+					TvShader(), shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
 			}
 
 			EndPresentFrame();
@@ -1828,7 +1869,7 @@ void GSRenderer::PresentCurrentFrame()
 			const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
 
 			g_gs_device->PresentRect(current, src_uv, nullptr, draw_rect,
-				s_tv_shader_indices[GSConfig.TVShader], shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+				TvShader(), shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
 		}
 
 		EndPresentFrame();

@@ -84,6 +84,33 @@ namespace star::options
                          "off", {"on", "off", "off"}});
             t.push_back({"glow", Page::Graphics, "Effects", "Glow", "The game's soft glow over the picture.", kOnOff, true, "on",
                          {"on", "on", "on"}});
+            // (2026-12-02, the user's: a CRT filter under Graphics, the number of lines an option of its own ("I like the
+            // way the TV with 224 lines look"), and looks after real sets the user named: their specs from crtdatabase.com
+            // and Ikegami's brochure. The renderer's look numbers: crtLook below; the shader: present.glsl, ps_filter_crt.
+            // Off in every preset.)
+            t.push_back({"crt_filter", Page::Graphics, "CRT", "CRT filter",
+                         "Draws the picture as an old CRT screen shows it: its lines, the pattern of its phosphors and, for some, "
+                         "the curve of its glass.",
+                         {{"off", "Off"},
+                          {"tv", "TV", "A home TV: a soft picture, slot mask, glow and a slightly curved screen."},
+                          {"trinitron", "Sony KV-27FS120",
+                           "Sony's 27\" FD Trinitron WEGA home TV: a flat screen, aperture grille stripes, crisp edges and a cool "
+                           "white."},
+                          {"jvc", "JVC D-Series",
+                           "JVC's 27\" D-Series home TVs (AV-27D302, AV-27D305): a curved screen, slot mask, a very sharp "
+                           "picture, strong reds and a cool white."},
+                          {"pvm", "Sony PVM-14M2U",
+                           "Sony's 14\" professional video monitor: a fine aperture grille, sharp lines and neutral colours."},
+                          {"ikegami", "Ikegami TM14-20R",
+                           "Ikegami's 14\" broadcast monitor: a fine dot mask, sharp lines and broadcast-standard colours."},
+                          {"monitor", "Monitor", "A plain sharp monitor: stripes and a flat screen."},
+                          {"scanlines", "Scanlines only", "The lines alone, without a phosphor pattern or a curve."}},
+                         false, "off", {"off", "off", "off"}});
+            t.push_back({"crt_lines", Page::Graphics, "CRT", "CRT lines", "",
+                         {{"224", "224 (bold)", "Half the game's 448 lines, each twice as tall: bold lines that look even on any screen."},
+                          {"448", "448 (fine)",
+                           "One for each of the game's lines. On a 1080p screen they can show faint bands; best at 1440p and 4K."}},
+                         false, "224", {nullptr, nullptr, nullptr}});
             // ---- Gameplay ----
             // (2026-11-29, the user's: on the Gameplay page, and in degrees, "since that's what players understand best".
             // The file's number is degrees across a 4:3 screen, 75 = the game's own; the slider shows them for the screen
@@ -233,6 +260,19 @@ namespace star::options
             if (value == option.choices[i].value)
                 return static_cast<int>(i);
         return -1;
+    }
+
+    int crtLook(const std::string &name)
+    {
+        static const struct
+        {
+            const char *name;
+            int look;
+        } kLooks[] = {{"tv", 1}, {"monitor", 2}, {"scanlines", 3}, {"trinitron", 4}, {"jvc", 5}, {"pvm", 6}, {"ikegami", 7}};
+        for (const auto &one : kLooks)
+            if (name == one.name)
+                return one.look;
+        return 0;
     }
 
     const char *choiceLabel(const Option &option, const std::string &value)

@@ -723,6 +723,54 @@ line; and for a file from before 0.9.2 that names a preset, that preset as it is
 - `STAR_FOV_LOG=1` prints the mode, the angle written and the game's side planes once a second;
   `STAR_PATH1_LOG=<seconds>` what every XGKICK place sends (primitive, vertices, box) from that time on.
 
+### CRT filter (`crt_filter`, `crt_lines`; 2026-12-02)
+
+- A present shader of its own, `ps_filter_crt` (`resources/shaders/vulkan/present.glsl`; the same, translated, in
+  `dx11/present.fx`), in PCSX2's TV shader slot: `GSConfig.TVShader` 8 to 14 are its looks 1 to 7
+  (`GSRenderer.cpp`, `TvShader`), so all three present paths draw it (the kept pictures, a vsync's own,
+  `PresentCurrentFrame`). The look and the number of lines go in the present constants' spare lanes
+  (`DisplayConstantBuffer::SetCrt`, set by `GSDevice::SetCrt`). The settings: `crt_filter` = off / tv / trinitron /
+  jvc / pvm / ikegami / monitor / scanlines (`options::crtLook` gives the renderer's number, the option `crt`),
+  `crt_lines` = 224 / 448 (the option `crt_lines`, `pcsx2gs::g_crtBold`); both live in the F2 menu.
+- It follows the game's lines, not the screen's rows: `s_crt_lines` is the display's height in PS2 lines (448; a
+  `[crt]` line in the log when it changes), halved by `crt_lines = 224`. PCSX2's own TV shaders do not: its
+  scanlines darken every other row of the window, its Lottes shader mixes the window's size with a fixed 640x480.
+- Per screen pixel: the four game lines around it (each the average of its source rows, three taps; the
+  neighbours across at +-`hoff` game pixels, weight `hside`: softer or crisper), a beam whose width grows with
+  brightness (crt-geom's profile), taken at three heights inside the pixel (a box filter: a screen with few pixels
+  per line shows fainter lines, not bands); glow (eight taps); the set's colours; then the phosphor mask at the
+  screen's own pixels. The light the gaps and the mask take is given back, so a flat field keeps its brightness (a
+  dark game), and bright parts roll off from 0.8 instead of clipping.
+- 448 lines on a 1080p screen are 2.4 rows a line: sharp lines beat with the rows, in bands about 12 rows apart (the
+  row pattern's depth swings between 76 and 85%, and the lines run together where a line's edge falls on a row's
+  middle); 224 lines are even everywhere (80-89% throughout). Hence the option, 224 by default (the user's choice).
+  At 1440p and 4K, 448 is 3.2 and 4.8 rows a line.
+- Masks from the set's pitch: triads across a 4:3 picture, so screen pixels a triad, and the nearest pattern the
+  screen can show (2 pixels: magenta and green; 3: red, green, blue; 4: and a gap; 6: each colour twice), fainter by
+  how much finer the real pitch is (a 0.25 mm grille on 1080p is 1.4 pixels a triad: the 2-pixel pattern at 68%).
+  The previews looked purple in a scaled-down view: the 2-pixel pattern aliased by the scaling. Measured at full
+  size the colours are right (the PVM look's mean colour equals the unfiltered picture's).
+- The looks (`crt_look` in the shader). Specs from crtdatabase.com and Ikegami's TM20-20/TM14-20 brochure:
+
+| Look | Glass | Mask | Lines and edges | Colours |
+|---|---|---|---|---|
+| 1 TV | curved | slot, 3 px a triad at 1080p | soft (neighbours at 0.35 px, 25%), glow 12% | as the game |
+| 2 Monitor | flat | stripes | narrow beam, glow 5% | as the game |
+| 3 Scanlines | flat | none | beam only | as the game |
+| 4 Sony KV-27FS120 | flat (FD Trinitron WEGA, tube M68LNH050X) | aperture grille; pitch not published, about 0.75 mm taken (finer than the curved Trinitrons) | crisp edges: its velocity modulation cannot be turned off (-5%), glow 10% | a cool white (gains 0.95 / 1 / 1.12: toward the 9300 K of home sets) |
+| 5 JVC D-Series (AV-27D302 / 305) | curved (111 degrees) | slot 0.87 mm | "very sharp", its default sharpness rings (-10%), glow 12% | Standard mode's cool white, "reds overblown" (reds +10%) |
+| 6 Sony PVM-14M2U | curved across only (a Trinitron's cylinder) | aperture grille 0.25 mm | 600 TVL; a narrow beam | D65 |
+| 7 Ikegami TM14-20R | curved | dot-trio shadow mask 0.31 mm, black matrix | 700 TVL at centre; aperture correction (+6 dB at 2.5 MHz: -4%) | SMPTE-C ("ASP standard": R 0.630/0.340, G 0.310/0.595, B 0.155/0.070) as a matrix onto sRGB, D65 |
+
+- Cost: the JVC look (curve, glow, slot mask) at 1920x1080 took the graphics card from 1.19 to 1.27 ms a picture
+  (a current high-end graphics card, 144 a second, `PS2X_PCSX2_GPU_LOG=1`).
+- The F2 menu's change goes through `SetOption("crt")` and the renderer's live options (`compat/Bridge.cpp`), which
+  apply only when a field they compare differs: the TV shader was not among them, and is now.
+- Tests: `PS2X_PCSX2_CRT=<0-7>` and `PS2X_PCSX2_CRT_LINES=224|448` set the look and the lines;
+  `PS2X_WINDOW_SIZE=1920x1080` with `PS2X_PCSX2_PRESENT_DUMP_SHADED=1` saves the pictures after the present shader, as
+  a 1080p screen gets them; `PS2X_PCSX2_SET_AT=<field>:<key>=<value>` changes a renderer option mid-run as the F2 menu
+  does. Both shaders were checked to give the same picture (`PS2X_PCSX2_API=dx11`).
+
 ### The launcher's update (`update.cpp`, `update_win32.cpp`)
 
 - **The check:** one HTTPS GET (WinHTTP) of GitHub's `releases/latest` for the repository named in `update.h`, on a
@@ -813,6 +861,10 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `STAR_KBM_LOG=1` | What the mouse code added to the pad each frame |
 | `PS2X_PCSX2_SNAPSHOT_DIR`, `PS2X_PCSX2_SNAPSHOT_EVERY` | Renderer snapshots (BMP; `tools/bmp2png.py`) |
 | `PS2X_PCSX2_PRESENT_DUMP=<folder>:<first>:<last>` | The pictures exactly as presented |
+| `PS2X_PCSX2_PRESENT_DUMP_SHADED=1` (+ `PS2X_WINDOW_SIZE=<w>x<h>`) | Those pictures after the present shader (the CRT filter), window-sized |
+| `PS2X_PCSX2_CRT=<0-7>`, `PS2X_PCSX2_CRT_LINES=224\|448` | The CRT filter's look and lines |
+| `PS2X_PCSX2_SET_AT=<field>:<key>=<value>` | A renderer option changed at a field, as the F2 menu changes it |
+| `PS2X_PCSX2_GPU_LOG=1` | The graphics card's time per picture, once a second |
 | `PS2X_PCSX2_RING_SAVE_AT=<seconds>:<folder>` | An F1 catch in a hidden run |
 | `PS2X_PCSX2_PACE_LOG=<file>` | When every picture was ready, due and presented (`tools/pacewhy.py`, `paceruns.py`, `pacecheck.py`) |
 | `STAR_REFRESH_HZ=<rate>` | Pretend a screen of that rate |

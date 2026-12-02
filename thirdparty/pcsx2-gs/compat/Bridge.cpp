@@ -55,6 +55,8 @@ namespace pcsx2gs
     // Texture Filtering's crunchy modes (GSRendererHW.cpp; claude/graphics-options.md): 0 = the game's filtering, 1 = the
     // 3D unfiltered, 2 = the 3D and the 2D; screen copies always keep the game's. Options "crunchy" (open and live).
     std::atomic<int> g_crunchy{0};
+    // STAR 2026-12-02: the CRT filter's lines (the option crt_lines): 224 = half the game's, each twice as tall (bold)
+    std::atomic<bool> g_crtBold{false};
 }
 
 extern Pcsx2Config EmuConfig;
@@ -179,6 +181,8 @@ namespace
             options.TriFilter = static_cast<TriFiltering>(std::clamp(value, -1, 2)); // -1 the game's (PS2), 2 forced
         else if (key == "anisotropy")
             options.MaxAnisotropy = static_cast<u8>(std::clamp(value, 0, 16));
+        else if (key == "crt") // STAR: the CRT filter: 0 off, 1 to 7 its looks (TV shader slots 8 to 14: GSRenderer.cpp, TvShader)
+            options.TVShader = static_cast<u8>(value >= 1 && value <= 7 ? 7 + value : 0);
         else if (key == "brightness_percent")
         {
             // Brightness: 100 % = unchanged; PCSX2's Shade Boost brightness is 50 for that (1..100).
@@ -282,13 +286,13 @@ namespace
             // (GSOptions' operator!= is not built here: compat/Pcsx2ConfigGS.cpp has only part of Pcsx2Config.)
             if (options.FXAA != GSConfig.FXAA || options.TriFilter != GSConfig.TriFilter ||
                 options.MaxAnisotropy != GSConfig.MaxAnisotropy || options.ShadeBoost != GSConfig.ShadeBoost ||
-                options.ShadeBoost_Brightness != GSConfig.ShadeBoost_Brightness)
+                options.ShadeBoost_Brightness != GSConfig.ShadeBoost_Brightness || options.TVShader != GSConfig.TVShader)
             {
                 EmuConfig.GS = options;
                 GSUpdateConfig(options); // trilinear empties the texture cache; anisotropy the sampler cache
-                std::fprintf(stderr, "[pcsx2-gs] graphics: fxaa %d, trilinear %d, anisotropy %u, brightness %u%s\n",
+                std::fprintf(stderr, "[pcsx2-gs] graphics: fxaa %d, trilinear %d, anisotropy %u, brightness %u%s, tv shader %u\n",
                              options.FXAA ? 1 : 0, static_cast<int>(options.TriFilter), options.MaxAnisotropy,
-                             options.ShadeBoost_Brightness, options.ShadeBoost ? " (shade boost)" : "");
+                             options.ShadeBoost_Brightness, options.ShadeBoost ? " (shade boost)" : "", options.TVShader);
             }
         }
         if (vsync >= 0 && g_gs_device && g_gs_device->GetVSyncMode() != VsyncMode(vsync))
@@ -420,10 +424,12 @@ namespace
                 continue;
             }
             const auto clampU8 = [](int v, int lo, int hi) { return static_cast<u8>(std::clamp(v, lo, hi)); };
-            if (ApplyGraphicsOption(options, key, value)) // fxaa, trilinear, anisotropy, brightness_percent
+            if (ApplyGraphicsOption(options, key, value)) // fxaa, trilinear, anisotropy, crt, brightness_percent
                 UpdateShadeBoost(options);
             else if (key == "crunchy")
                 pcsx2gs::g_crunchy.store(std::clamp(value, 0, 2), std::memory_order_relaxed);
+            else if (key == "crt_lines")
+                pcsx2gs::g_crtBold.store(value == 224, std::memory_order_relaxed);
             else if (key == "texture_filtering")
                 options.TextureFiltering = static_cast<BiFiltering>(std::clamp(value, 0, 3));
             else if (key == "cas")
@@ -1415,9 +1421,14 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         g_liveAspect = std::max(0.0f, static_cast<float>(std::atof(value)));
         return;
     }
+    if (std::strcmp(key, "crt_lines") == 0) // STAR: the CRT filter's lines, 448 or 224 (bold)
+    {
+        pcsx2gs::g_crtBold.store(std::atoi(value) == 224, std::memory_order_relaxed);
+        return;
+    }
     // The GRAPHICS options (claude/graphics-options.md).
     if (std::strcmp(key, "fxaa") == 0 || std::strcmp(key, "trilinear") == 0 || std::strcmp(key, "anisotropy") == 0 ||
-        std::strcmp(key, "brightness_percent") == 0)
+        std::strcmp(key, "crt") == 0 || std::strcmp(key, "brightness_percent") == 0)
     {
         std::lock_guard<std::mutex> lock(g_liveMutex);
         g_liveGs.emplace_back(key, value);

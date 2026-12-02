@@ -62,6 +62,12 @@ namespace star
                 {"smooth_pictures", s.pictureEvery.load() > 0 ? std::to_string(s.pictureEvery.load()) : std::string("auto")},
                 {"flicker_filter", s.flickerFilter.load() ? "on" : "off"},
                 {"glow", s.glow.load() ? "on" : "off"},
+                {"crt_filter", [&] {
+                     const options::Option &one = options::option("crt_filter");
+                     const int index = std::clamp(s.crtChoice.load(), 0, static_cast<int>(one.choices.size()) - 1);
+                     return std::string(one.choices[static_cast<size_t>(index)].value);
+                 }()},
+                {"crt_lines", s.crtBold.load() ? "224" : "448"},
                 {"sharp_shadows", s.sharpShadows.load() ? "on" : "off"},
                 {"self_shadows", s.noSelfShadow.load() ? "off" : "on"},
                 {"near_shadows", s.nearShadows.load() ? "on" : "off"},
@@ -284,6 +290,22 @@ namespace star
             if (page.toggle("glow", glow))
             {
                 s.glow.store(glow);
+                changed = true;
+            }
+
+            int crt = s.crtChoice.load();
+            if (page.combo("crt_filter", crt, 320.0f))
+            {
+                s.crtChoice.store(crt);
+                const options::Option &one = options::option("crt_filter");
+                GSPcsx2Backend::SetOption("crt", std::to_string(options::crtLook(one.choices[static_cast<size_t>(crt)].value)).c_str());
+                changed = true;
+            }
+            int lines = s.crtBold.load() ? 0 : 1; // (224, 448)
+            if (page.combo("crt_lines", lines, 320.0f))
+            {
+                s.crtBold.store(lines == 0);
+                GSPcsx2Backend::SetOption("crt_lines", lines == 0 ? "224" : "448");
                 changed = true;
             }
 
@@ -689,6 +711,17 @@ namespace star
         s.smooth60.store(envOn("STAR_60FPS", true));
         s.flickerFilter.store(envOn("STAR_FLICKER_FILTER", false));
         s.glow.store(envOn("STAR_GLOW", true));
+        {
+            // the CRT filter as main.cpp set it from the settings file (PS2X_PCSX2_CRT: the renderer's look number)
+            const char *look = std::getenv("PS2X_PCSX2_CRT");
+            const int number = look && *look ? std::atoi(look) : 0;
+            const options::Option &one = options::option("crt_filter");
+            for (size_t i = 0; i < one.choices.size(); ++i)
+                if (options::crtLook(one.choices[i].value) == number)
+                    s.crtChoice.store(static_cast<int>(i));
+            const char *lines = std::getenv("PS2X_PCSX2_CRT_LINES");
+            s.crtBold.store(lines && std::string(lines) == "224");
+        }
         s.sharpShadows.store(envOn("STAR_SHARP_SHADOWS", false));
         {
             const char *self = std::getenv("STAR_SELF_SHADOWS");

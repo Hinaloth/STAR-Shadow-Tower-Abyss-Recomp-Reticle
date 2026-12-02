@@ -963,6 +963,8 @@ bool GSPcsx2Backend::EnsureOpen()
         {"PS2X_PCSX2_API", "api", nullptr},                           // vulkan (default) / dx11
         {"PS2X_PCSX2_DXGI_PRESENT", "dxgi_present", nullptr},         // 0: Vulkan presents its own way (not through DXGI)
         {"PS2X_PCSX2_FXAA", "fxaa", "1"},
+        {"PS2X_PCSX2_CRT", "crt", nullptr},                           // the CRT filter: 0 off, 1-7 its looks
+        {"PS2X_PCSX2_CRT_LINES", "crt_lines", nullptr},               // its lines: 448 (the game's) or 224 (bold)
         {"PS2X_PCSX2_TEXTURE_FILTERING", "texture_filtering", nullptr},
         {"PS2X_PCSX2_CRUNCHY", "crunchy", nullptr},                   // Texture Filtering: 0 the PS2's, 1 3D, 2 3D + UI unfiltered
         {"PS2X_PCSX2_TRILINEAR", "trilinear", nullptr},
@@ -1232,6 +1234,31 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
     static const int snapshotFrom = envInt("PS2X_PCSX2_SNAPSHOT_FROM", 0);
     static const int snapshotTo = envInt("PS2X_PCSX2_SNAPSHOT_TO", 0x7FFFFFFF);
     ++m_fields;
+    // STAR 2026-12-02: PS2X_PCSX2_SET_AT=<field>:<key>=<value> (tests): SetOption at that field, as a change in the F2
+    // menu makes it (the CRT filter's looks, switched while the game runs).
+    static const struct SetAt
+    {
+        uint64_t field = 0;
+        std::string key, value;
+        SetAt()
+        {
+            const char *text = std::getenv("PS2X_PCSX2_SET_AT");
+            const std::string all = text ? text : "";
+            const size_t colon = all.find(':'), eq = all.find('=');
+            if (colon != std::string::npos && eq != std::string::npos && eq > colon)
+            {
+                field = std::strtoull(all.substr(0, colon).c_str(), nullptr, 10);
+                key = all.substr(colon + 1, eq - colon - 1);
+                value = all.substr(eq + 1);
+            }
+        }
+    } setAt;
+    if (setAt.field != 0 && m_fields == setAt.field)
+    {
+        std::fprintf(stderr, "[gs] PS2X_PCSX2_SET_AT: %s = %s at field %llu\n", setAt.key.c_str(), setAt.value.c_str(),
+                     static_cast<unsigned long long>(m_fields));
+        SetOption(setAt.key.c_str(), setAt.value.c_str());
+    }
     if (m_fields == 60u || m_fields % 3600u == 0u)
         std::fprintf(stderr, "[gs] PCSX2 GS: %llu fields, %.1f MB of GIF data\n", static_cast<unsigned long long>(m_fields),
                      static_cast<double>(m_gifBytes) / (1024.0 * 1024.0));

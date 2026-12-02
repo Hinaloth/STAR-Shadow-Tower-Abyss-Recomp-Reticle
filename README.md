@@ -17,6 +17,8 @@ or Sony.
   refresh rate. The game's logic still runs at its own 30 frames a second.
 - **Widescreen (16:9):** more of the scene at the sides, with the HUD in its corners and menus and text in their
   own shape. A field-of-view slider, in degrees, is under Gameplay.
+- **CRT filter:** the look of a CRT screen, after real sets (Sony and JVC home TVs, a Sony PVM and an Ikegami
+  broadcast monitor), with bold or fine scanlines. Under Graphics.
 - **Reduced input lag:** about 45 ms less delay between pressing a button and seeing it happen.
 - **True analog aiming** with the right stick.
 - **Mouse and keyboard play** with rebindable controls and low-delay mouse look (experimental: the game was never

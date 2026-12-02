@@ -80,6 +80,7 @@ enum class PresentShader
 	LOTTES_FILTER,
 	SUPERSAMPLE_4xRGSS,
 	SUPERSAMPLE_AUTO,
+	CRT, // STAR: ps_filter_crt, the CRT looks (GSRenderer.cpp, TvShader)
 	Count
 };
 
@@ -625,6 +626,12 @@ struct alignas(16) DisplayConstantBuffer
 	void SetTime(float time)
 	{
 		TimeAndPad = GSVector4(time);
+	}
+	// STAR: ps_filter_crt's values in the spare lanes: the game picture's height in lines, the look
+	void SetCrt(float lines, float look)
+	{
+		TimeAndPad.y = lines;
+		TimeAndPad.z = look;
 	}
 };
 static_assert(sizeof(DisplayConstantBuffer) == 96, "DisplayConstantBuffer is correct size");
@@ -1613,6 +1620,9 @@ public:
 	__fi s32 GetWindowHeight() const { return static_cast<s32>(m_window_info.surface_height); }
 	__fi GSVector2i GetWindowSize() const { return GSVector2i(static_cast<s32>(m_window_info.surface_width), static_cast<s32>(m_window_info.surface_height)); }
 	__fi float GetWindowScale() const { return m_window_info.surface_scale; }
+	// STAR: for the CRT present shader (PresentShader::CRT), set before PresentRect (GSRenderer.cpp, TvShader)
+	void SetCrt(float lines, float look) { m_crt_lines = lines; m_crt_look = look; }
+	float m_crt_lines = 448.0f, m_crt_look = 0.0f;
 	__fi GSVSyncMode GetVSyncMode() const { return m_vsync_mode; }
 	__fi bool IsPresentThrottleAllowed() const { return m_allow_present_throttle; }
 

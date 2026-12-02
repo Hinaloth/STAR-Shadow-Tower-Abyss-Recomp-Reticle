@@ -21,6 +21,8 @@ namespace star
         std::atomic<bool> smooth60{true};       // in-between pictures (frame_double.cpp)
         std::atomic<bool> flickerFilter{false}; // the game's line blend (game_fixes.cpp)
         std::atomic<bool> glow{true};           // the game's glow (game_fixes.cpp)
+        std::atomic<int> crtChoice{0};          // the CRT filter: its place among crt_filter's choices (0 = off)
+        std::atomic<bool> crtBold{false};       // the CRT filter's lines: 224 (bold) or the game's 448 (crt_lines)
         // Gameplay tweaks (the menu's Gameplay page; game_fixes.cpp). Off = the game as it was made.
         std::atomic<bool> textFixes{true};      // texts of the English patch that overlap on screen are laid out anew
         std::atomic<bool> analogAim{false};     // right stick: turning and looking up/down follow how far it is pushed

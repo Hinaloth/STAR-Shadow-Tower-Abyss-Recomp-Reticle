@@ -77,6 +77,7 @@ const char* ShaderEntryPoint(PresentShader value)
 		case PresentShader::LOTTES_FILTER:      return "ps_filter_lottes";
 		case PresentShader::SUPERSAMPLE_4xRGSS: return "ps_4x_rgss";
 		case PresentShader::SUPERSAMPLE_AUTO:   return "ps_automagical_supersampling";
+		case PresentShader::CRT:                return "ps_filter_crt"; // STAR
 		// clang-format on
 		default:
 			pxAssert(0);

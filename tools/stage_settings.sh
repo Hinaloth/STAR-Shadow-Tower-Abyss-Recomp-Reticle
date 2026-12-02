@@ -7,7 +7,7 @@ set -euo pipefail
 file="STAR settings.ini"
 defaults=(
     resolution=3 widescreen=on fov=75 fxaa=on smooth_60fps=on smooth_pictures=auto sharp_shadows=on near_shadows=on self_shadows=off
-    shadow_walls=on flicker_filter=off glow=on
+    shadow_walls=on flicker_filter=off glow=on crt_filter=off crt_lines=224
     text_fixes=on late_input=on analog_aim=on aim_turn_speed=100 aim_look_speed=100
     mouse_keyboard=on mouse_sensitivity=100 mouse_live_view=on mouse_invert_y=off gun_button=toggle
     melee_swings=buttons mouse_slowdown=full debug_menu=off record_pictures=off record_keep=5

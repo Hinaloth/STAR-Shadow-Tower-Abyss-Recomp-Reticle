@@ -278,6 +278,23 @@ namespace
                     setting = value == "hold" ? "1" : "0";
                 }
             }
+            else if (name == "crt_filter")
+            {
+                // off, or one of the CRT filter's looks (options.cpp): the renderer's number for it
+                if (value == "off" || star::options::crtLook(value) > 0)
+                {
+                    variable = "PS2X_PCSX2_CRT";
+                    setting = std::to_string(star::options::crtLook(value));
+                }
+            }
+            else if (name == "crt_lines")
+            {
+                if (value == "224" || value == "448")
+                {
+                    variable = "PS2X_PCSX2_CRT_LINES";
+                    setting = value;
+                }
+            }
             else if (name == "resolution")
             {
                 const int scale = std::atoi(value.c_str());

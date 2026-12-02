@@ -71,6 +71,9 @@ namespace star::options
     // The label of a value ("" for one that is not among the choices).
     const char *choiceLabel(const Option &option, const std::string &value);
     int choiceIndex(const Option &option, const std::string &value); // -1 when not among them
+    // The CRT filter's look for its name in the settings file (crt_filter): the renderer's number (the option "crt",
+    // present.glsl ps_filter_crt); 0 for off or a name it does not know.
+    int crtLook(const std::string &name);
 
     struct Preset
     {
