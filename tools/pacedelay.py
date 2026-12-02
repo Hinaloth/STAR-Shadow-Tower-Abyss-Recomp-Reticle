@@ -40,7 +40,7 @@ for kind, name in (('k', "in-between pictures (3D)"), ('p', 'ordinary pictures, 
                 continue
             planned = int(queued[pr['time']]['target'])
         else:
-            planned = int(pr['time']) - 1000000 + period
+            planned = int(pr['time']) - (int(pr['interval']) or 1000000) + period  # (k rows: fd_offset in `interval`, 0 in older logs)
         i = bisect.bisect_left(times, now)
         if i >= len(times) or times[i] - now > 40e6:
             continue

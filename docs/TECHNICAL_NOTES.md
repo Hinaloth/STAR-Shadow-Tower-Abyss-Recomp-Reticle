@@ -500,6 +500,26 @@ the camera and every object moved part of the way from the previous frame to thi
     sixteenth of a second (six refreshes at least) instead of a quarter (`PS2X_PCSX2_KEPT_SLIP_WAIT_MS`): 12
     pictures late where it was 40. Of 2400 pictures 1.4% were a refresh late in the last run; 0.9.2's timing in
     the same test: 1.8%.
+- **Slow screens: the hand-over waits (since 2026-12-02; `presentBeforeMs`, `shiftNs`, `stallMs` in
+  frame_double.cpp; the renderer's option `fd_offset`).** A picture is planned at a refresh and was handed to
+  Windows a millisecond after it, to be shown at the next refresh: at 144 Hz 6 ms before it, of which some 5 are
+  needed; at 60 Hz 16 ms before it, of which 10 were for nothing (measured at 59.94 Hz: from the present call to the
+  picture on screen 18.7 ms). With detached passes a picture is now handed over 6 ms before the refresh it is for
+  wherever that is later than a millisecond after the one before (60, 75, 100, 120 Hz; at 144 and up nothing
+  changes), and its turn moves with it: the passes start later and read the mouse later, and a frame's first
+  picture can come sooner after the frame's arrival (the margin less the shift), which a controller gains as well.
+  The renderer is told the distance from the planned refresh to the hand-over (`fd_offset`) for its rule that leaves
+  out a picture too late for its refresh and for pulling a late row back; the pace log's `k` lines carry it in the
+  `interval` column (`tools/pacedelay.py` reads it). The cushion's "forgiveness" is now the hand-over's distance to
+  the refresh less 5 ms, not the period less 6.
+  - Measured at 59.94 Hz on the user's screen (visible runs): present call to screen 9.8 ms (was 18.7), every
+    picture on its refresh, but with the stalls below about one picture a second left out: at 60 Hz a left-out
+    picture is on screen for 33 ms in place of 17, a visible hitch.
+  - So the hand-over gives way where pictures come, or would have come, too late (`stallMs`: how late a picture
+    would have been without that room, plus 3 ms, up at once and down by half in about 25 s; stops over 12 ms are
+    not counted, no room takes those). On the user's PC it settles at 6 to 7 ms: present call to screen 15.2 ms, 1
+    picture of 3370 left out in a minute. A PC without such stalls keeps the whole gain.
+  - `STAR_PRESENT_BEFORE_MS=<ms>` (-1: as before, a millisecond after the refresh).
 - **The renderer's thread stands still for 3 to 10 ms about once a second on the user's PC** (`PS2X_GS_OP_LOG=3`
   prints every operation over 3 ms: always a single small draw packet). Not the GIF thread
   (`PS2X_GIF_CHUNK_LOG`), not a wait for the graphics card's fences (`PS2X_VK_WAIT_LOG`), not there with

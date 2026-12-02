@@ -1292,6 +1292,9 @@ namespace pcsx2gs
     // same for the present being made now (GSRenderer::PresentKept sets it, an ordinary present clears it):
     // VKDxgiPresenter::Present hands it to DXGI as the sync interval, so Windows itself spaces the pictures evenly.
     std::atomic<int> g_keptHold{0};
+    // STAR 2026-12-02: how long after the refresh a kept picture was planned at its time (the hand-over) lies; it is
+    // for the refresh after. 1 ms unless the host says otherwise (the option fd_offset, nanoseconds).
+    std::atomic<long long> g_keptOffset{1000000};
     std::atomic<int> g_presentHold{0};
     std::atomic<bool> g_presentArea{[]
     {
@@ -1452,6 +1455,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         std::lock_guard<std::mutex> lock(pcsx2gs::g_ringMutex);
         pcsx2gs::g_ringSave = value;
     }
+    else if (std::strcmp(key, "fd_offset") == 0) // STAR: GSRenderer.cpp, kept pictures
+        pcsx2gs::g_keptOffset.store(std::clamp(std::atoll(value), 0ll, 100000000ll), std::memory_order_relaxed);
     else if (std::strcmp(key, "fd_hold") == 0) // STAR: GSRenderer.cpp, kept pictures
         pcsx2gs::g_keptHold.store(std::clamp(std::atoi(value), 0, 4), std::memory_order_relaxed);
     else if (std::strcmp(key, "fd_times") == 0) // STAR: GSRenderer.cpp, kept pictures

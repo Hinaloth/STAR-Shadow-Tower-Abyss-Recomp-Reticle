@@ -650,6 +650,11 @@ namespace star
             bool log = false;
             long long marginNs = 5000000;   // from a frame's arrival to its first picture's turn
             long long submitNs = 1000000;   // a picture is handed over this long after its refresh (it shows at a later one)
+            // STAR 2026-12-02: ...or, with detached passes, this long before the refresh it is for, where that is later
+            // (a slow screen: see where the slots are made). < 0: never. STAR_PRESENT_BEFORE_MS.
+            double presentBeforeMs = 6.0;
+            long long shiftNs = 0;          // this frame's: from a slot's refresh to its turn (the hand-over less submitNs)
+            long long offsetTold = -1;      // the hand-over's distance from a slot's refresh, as last told to the renderer (fd_offset)
             int maxPerFrame = 8;
             // Of a frame's time, this much for the game's run plus the passes. Over 1: a pass that does not fit is simply
             // left out (the worker gives the rest up when the game's next frame arrives; the game keeps its speed), and
@@ -694,7 +699,15 @@ namespace star
             {
                 uint32_t id;
                 uint64_t frame;
+                long long latest = 0; // (detached) the latest moment its picture is still in time for its refresh; 0: not known
+                double allowance = 0.0; // stallMs when it was planned
             };
+            // STAR 2026-12-02: how far pictures lately would have come past that moment without this, and 3 ms: added
+            // to presentBeforeMs (the late hand-over gives way where pictures would miss their refresh). Up at once,
+            // down by half in about 25 s. Measured on what a picture WOULD have been late by (its lateness plus the
+            // room this gave it), so stalls the room takes keep it up: counted on misses alone it came down between
+            // stalls and the next longer one cost a picture (at 60 Hz 10 of 5160 left out, a hitch every 9 s).
+            double stallMs = 0.0;
             std::deque<Sent> sent;
             double needMs = 0.0, needOffMs = 0.0;
             // And the upper edges of those times' two parts, up quickly and down slowly (for the detached passes, which
@@ -1031,12 +1044,30 @@ namespace star
                 // roomier timing loses fewer of them: with the short one a controller's turn had 5 and 11 uneven
                 // hand-overs of 2200 where it had 0 and 3 to 9. STAR_PASS_EARLY=1, a test: the roomy timing always.)
                 static const bool early = [] { const char *v = std::getenv("STAR_PASS_EARLY"); return v && *v == '1'; }();
+                // STAR 2026-12-02: the turn of a picture: a millisecond before it is handed over to Windows, which
+                // shows it at the next refresh. Planned at a refresh, it was handed over a millisecond after that
+                // refresh, and shown a whole refresh later: at 144 Hz 6 ms of which some 5 are needed (a present
+                // later than about 5 ms before the refresh misses it: measured, TECHNICAL_NOTES "On a real
+                // screen"), at 60 Hz 16.7 ms of which 10 were for nothing. With detached passes the hand-over is now
+                // `presentBeforeMs` before the refresh the picture is for wherever that is later, and the turn moves
+                // with it (the passes start later, the mouse is read later): shiftNs. At 144 Hz nothing changes.
+                // Where pictures come too late for their refresh all the same, the hand-over gives way by as much
+                // (stallMs): the renderer's thread on the user's PC stands still for 3 to 10 ms about once a second
+                // (TECHNICAL_NOTES), and at 60 Hz the picture it costs is on screen for 33 ms in place of 17, a
+                // visible hitch every second. With the hand-over given way the slower screen's own room takes those
+                // stalls as before. A PC without them keeps the whole gain.
+                s.stallMs *= 0.999;
+                const double shiftMs = s.detach && s.presentBeforeMs >= 0.0
+                                           ? std::max(0.0, periodMs - s.presentBeforeMs - s.stallMs - static_cast<double>(s.submitNs) / 1e6)
+                                           : 0.0;
+                s.shiftNs = static_cast<long long>(shiftMs * 1e6);
                 // (Detached: the first picture is a pass like the others and may start as soon as the frame is planned,
-                // so the wait every pass has, and half a millisecond.)
+                // so the wait every pass has, and half a millisecond: less the shift, as the turns come that much
+                // after their refreshes; a frame's first refresh may then even be one that has passed.)
                 if (!s.marginFixed)
-                    s.marginNs = static_cast<long long>(std::clamp(s.detach ? (s.waitMs > 0.0 ? s.waitMs : 1.5 * passMs + 3.5) + 0.5
-                                                                            : s.side ? (early || !s.lastLive ? ownMs + passMs * 1.2 + 5.0 : ownMs + s.ownRoomMs) : ownMs + passMs + 3.0,
-                                                                   5.0, 25.0) * 1e6);
+                    s.marginNs = static_cast<long long>((s.detach ? std::clamp((s.waitMs > 0.0 ? s.waitMs : 1.5 * passMs + 3.5) + 0.5 - shiftMs, -shiftMs, 25.0)
+                                                                  : std::clamp(s.side ? (early || !s.lastLive ? ownMs + passMs * 1.2 + 5.0 : ownMs + s.ownRoomMs) : ownMs + passMs + 3.0, 5.0, 25.0)) *
+                                                        1e6);
                 if (s.stride == 0)
                     s.stride = wanted;
                 else if (wanted > s.stride)
@@ -1180,6 +1211,13 @@ namespace star
                     s.holdTold = hold;
                     GSPcsx2Backend::SetOption("fd_hold", std::to_string(hold).c_str());
                 }
+                // and where a picture's hand-over lies after the refresh it was planned at (it is for the one after)
+                const long long offset = s.shiftNs + s.submitNs;
+                if (offset != s.offsetTold)
+                {
+                    s.offsetTold = offset;
+                    GSPcsx2Backend::SetOption("fd_offset", std::to_string(offset).c_str());
+                }
             }
             const long long desired = now + s.marginNs;
             long long start;
@@ -1198,6 +1236,7 @@ namespace star
                 double t;
                 long long submit;
                 long long at;
+                long long turn; // at + shiftNs: what the passes and the mouse are timed by
             };
             std::vector<Slot> slots;
             {
@@ -1218,8 +1257,9 @@ namespace star
                     Slot slot;
                     slot.id = s.nextId++ & 0xFFFFFFu;
                     slot.t = std::clamp(static_cast<double>(at - start) / s.framePeriod, 0.0, 1.0);
-                    slot.submit = at + s.submitNs;
+                    slot.submit = at + s.shiftNs + s.submitNs;
                     slot.at = at;
+                    slot.turn = at + s.shiftNs;
                     slots.push_back(slot);
                 }
             }
@@ -1239,8 +1279,10 @@ namespace star
                 {
                     uint64_t run = 0, left = 0;
                     ps2x::asyncvif::detachedPassCounts(run, left);
-                    std::printf("[smooth] detached passes: each starts %.2f ms before its picture's turn (the upper edges: a pass %.2f ms, the rest until its picture is ready %.2f ms); %llu run, %llu left out so far\n",
-                                s.waitMs, s.passTopMs, s.restTopMs, static_cast<unsigned long long>(run), static_cast<unsigned long long>(left));
+                    std::printf("[smooth] detached passes: each starts %.2f ms before its picture's turn (the upper edges: a pass %.2f ms, the rest until its picture is ready %.2f ms); %llu run, %llu left out so far; "
+                                "handed over %.2f ms after the refresh planned at (stalls lately %.1f ms)\n",
+                                s.waitMs, s.passTopMs, s.restTopMs, static_cast<unsigned long long>(run), static_cast<unsigned long long>(left),
+                                static_cast<double>(s.shiftNs + s.submitNs) / 1e6, s.stallMs);
                 }
                 std::fflush(stdout);
             }
@@ -2028,7 +2070,7 @@ namespace star
                         at.m[3][c] = translation;
                     }
                     if (liveLook)
-                        late.passes.push_back({at, slot.t, slot.at, {}});
+                        late.passes.push_back({at, slot.t, slot.turn, {}});
                     else
                         nowThroughAt = mul(current, inverseView(at));
                     const Mat4 d = mul(at, inverse); // world -> world: seen through `current` it looks like `at`
@@ -2097,7 +2139,7 @@ namespace star
                     continue;
                 }
                 plan.passes.push_back(std::move(pass));
-                passAt.push_back(slot.at);
+                passAt.push_back(slot.turn);
             }
             // STAR 2026-11-29: with the mouse turning the view, a pass on the helpers does not start before it is of
             // use. lateCamera takes the mouse as it was one lead before the picture's turn, the same lead for all of
@@ -2139,6 +2181,15 @@ namespace star
                         // second for 3 to 10 ms, at whatever draw is at work then: PS2X_GS_OP_LOG shows them; other
                         // programs asking the graphics driver, by the look of it), so the edge stays; three in a row
                         // are the work.
+                        // (too late for its refresh: the hand-over gives way, see stallMs)
+                        if (it->latest != 0)
+                        {
+                            // (not a stop of over 12 ms: a loading screen, a shader compiled for the first time; no
+                            // room would have taken those, and they come once)
+                            const double late = static_cast<double>(ready - it->latest) / 1e6 + it->allowance;
+                            if (late > -0.5 && late < 12.0)
+                                s.stallMs = std::max(s.stallMs, late + 3.0);
+                        }
                         if (const long long handed = ps2x::asyncvif::pictureHandedNs(it->id); handed > began && handed <= ready && took < 25.0)
                         {
                             // (not one over 25 ms: at the start, or after a stop of the renderer, one such picture
@@ -2182,17 +2233,23 @@ namespace star
                 // and a few pictures of 4650 too late for their refresh, all of them moments when the renderer's
                 // thread stood still for 6 to 10 ms), 3 ms at 240 Hz, and a millisecond at least.
                 // STAR_PASS_CUSHION_MS: that, whatever the screen.
-                const double forgiven = std::max(0.0, static_cast<double>(period) / 1e6 - 6.0);
+                // (From the hand-over to a refresh less those 5 ms: period - 6 ms when pictures were all handed over a
+                // millisecond after a refresh; less where they are handed over later, at slow screens, shiftNs.)
+                const double forgiven = std::max(0.0, static_cast<double>(period - s.shiftNs - s.submitNs) / 1e6 - 5.0);
                 const double cushion = s.cushionFixed ? s.cushionMs : std::clamp(3.0 - forgiven, 1.0, 3.0);
                 const double usual = std::clamp(s.passTopMs > 0.0 ? s.passTopMs + s.restTopMs : 1.5 * s.planPassMs + 2.5, 2.0, 22.0); // (not measured yet: a guess)
                 s.waitMs = usual + cushion;
                 const long long wait = static_cast<long long>(s.waitMs * 1e6);
                 std::vector<long long> starts(passAt.size());
+                // (the latest moment a picture is still in time: 5 ms before the refresh it is for, the renderer's
+                // guard: GSRenderer.cpp, PresentPoll)
+                const long long toRefresh = period - s.shiftNs - 5000000ll;
+                const double periodMsNow = static_cast<double>(period) / 1e6; // (the room stallMs really gave: no more than the shift it took away)
                 for (size_t j = 0; j < starts.size(); ++j)
                 {
                     starts[j] = passAt[j] - wait;
                     if (!plan.passes[j].ids.empty())
-                        s.sent.push_back({plan.passes[j].ids[0], s.frames});
+                        s.sent.push_back({plan.passes[j].ids[0], s.frames, passAt[j] + toRefresh, std::max(0.0, std::min(s.stallMs, periodMsNow - s.presentBeforeMs - 1.0))});
                 }
                 // (left out: a pass that would not be ready until well after its picture's turn)
                 ps2x::asyncvif::setPassesDetached(starts.data(), passAt.data(), starts.size(), static_cast<long long>(0.6 * usual * 1e6),
@@ -2255,6 +2312,8 @@ namespace star
             s.log = true;
         if (const char *room = std::getenv("STAR_OWN_ROOM_MS"); room && *room)
             s.ownRoomMs = std::clamp(std::atof(room), 0.0, 20.0);
+        if (const char *before = std::getenv("STAR_PRESENT_BEFORE_MS"); before && *before)
+            s.presentBeforeMs = std::atof(before);
         if (const char *cushion = std::getenv("STAR_PASS_CUSHION_MS"); cushion && *cushion)
         {
             s.cushionMs = std::clamp(std::atof(cushion), 0.0, 20.0);

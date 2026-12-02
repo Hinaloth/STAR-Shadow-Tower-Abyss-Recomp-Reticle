@@ -724,6 +724,7 @@ namespace pcsx2gs
 	s64 FrameClockPerSecond();
 	void NotePresented();                   // compat/Bridge.cpp: PS2X_PRESENT_STATS
 	extern std::atomic<int> g_keptHold;     // compat/Bridge.cpp: the option fd_hold
+	extern std::atomic<long long> g_keptOffset; // compat/Bridge.cpp: the option fd_offset
 	extern std::atomic<int> g_presentHold;  // compat/Bridge.cpp: for the present being made (VKDxgiPresenter::Present)
 	bool ScreenGrid(s64& period, s64& phase, bool& holds); // compat/Bridge.cpp: the screen's refreshes
 	u32 LastPresentCount();                                // compat/Bridge.cpp: the swap chain's statistics
@@ -1120,8 +1121,9 @@ void GSRenderer::PresentKept(const KeptEntry& entry, int hold)
 		DumpPresented(tex, nullptr, GSVector4::zero(), entry.picture->draw_rect, ("-id" + std::to_string(entry.id)).c_str());
 	// the log: p = an ordinary picture, k = one of the host's in-between pictures (its hold: the host's)
 	if (std::FILE* const log = PaceLogFile())
-		std::fprintf(log, "%c,%lld,%u,0,%lld,%d,0,0\n", entry.paced ? 'p' : 'k', static_cast<long long>(pcsx2gs::FrameClock()),
-			entry.paced ? 0u : entry.id, static_cast<long long>(entry.time), hold);
+		std::fprintf(log, "%c,%lld,%u,%lld,%lld,%d,0,0\n", entry.paced ? 'p' : 'k', static_cast<long long>(pcsx2gs::FrameClock()),
+			entry.paced ? 0u : entry.id, entry.paced ? 0ll : pcsx2gs::g_keptOffset.load(std::memory_order_relaxed), // (k: fd_offset in `interval`)
+			static_cast<long long>(entry.time), hold);
 	if (entry.id != 0xFFFFFFFFu)
 		RingNote(tex, GSVector4(0.0f, 0.0f, 1.0f, 1.0f), entry.id, entry.paced ? 'v' : 'k', entry.picture->stats);
 	pcsx2gs::g_presentHold.store(hold, std::memory_order_relaxed);
@@ -1140,9 +1142,9 @@ void GSRenderer::PresentKept(const KeptEntry& entry, int hold)
 				static_cast<long long>(entry.time), hold);
 		if (!entry.paced && m_kept_holds && m_kept_period > 0)
 		{
-			// for KeptSlipFix: handed over 1 ms after a refresh (the host's times), meant for the refresh after it
+			// for KeptSlipFix: handed over fd_offset after a refresh (the host's times), meant for the refresh after it
 			const u32 count = pcsx2gs::LastPresentCount();
-			m_kept_ring[count & 63u] = KeptShown{count, entry.time - 1000000 + m_kept_period};
+			m_kept_ring[count & 63u] = KeptShown{count, entry.time - pcsx2gs::g_keptOffset.load(std::memory_order_relaxed) + m_kept_period};
 		}
 	}
 	++m_kept_presented;
@@ -1293,8 +1295,9 @@ s64 GSRenderer::PresentPoll()
 			const char* value = std::getenv("PS2X_PCSX2_KEPT_LATE_GUARD_MS");
 			return static_cast<s64>(((value && *value) ? std::atof(value) : 5.0) * 1e6);
 		}();
+		// (the refresh it is for: its time less fd_offset, and a refresh)
 		if (s_late_out && !entry.paced && m_kept_holds && hold > 0 && m_kept_period > 0 &&
-			now - entry.time > std::max<s64>(m_kept_period - second / 1000 - s_late_guard, 0))
+			now - entry.time > std::max<s64>(m_kept_period - pcsx2gs::g_keptOffset.load(std::memory_order_relaxed) - s_late_guard, 0))
 		{
 			++m_kept_overdue;
 			if (std::FILE* const log = PaceLogFile()) // x = left out, too late for its refresh
