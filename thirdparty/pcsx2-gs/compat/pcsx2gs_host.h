@@ -30,6 +30,11 @@ namespace pcsx2gs
     // STAR 2026-11-25 (option "swing_mark"): a small arrow head near the middle of the picture, shown from now and
     // fading over a second and a half: 1 up, 2 right, 3 down, 4 left; 0 takes it away. Thread-safe.
     void SetSwingMark(int direction);
+    // STAR 2026-12-04 (option "reticle"): a small mark over the middle of the picture (style 0 a cross, 1 a dot, 2 a
+    // circle with a dot), offset game pixels (of 448) below it (reticle_offset, 0 by default); shown from now for a
+    // quarter of a second, so the game says it again every frame; false takes it away. size: percent, about the same
+    // middle. Thread-safe.
+    void SetReticle(bool show, int style, int offset, int size);
     // In-game menu (pcsx2gs_api.h set_menu / menu_input); thread-safe.
     void SetMenu(Pcsx2GsMenuFn draw, void *user);
     void MenuInput(const Pcsx2GsMenuInput *input);

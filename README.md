@@ -21,6 +21,7 @@ or Sony.
   broadcast monitor), with bold or fine scanlines. Under Graphics.
 - **Reduced input lag:** about 45 ms less delay between pressing a button and seeing it happen.
 - **True analog aiming** with the right stick.
+- **A reticle** in the middle of the screen while a gun is out or a bow is drawn, hidden otherwise. Under Gameplay.
 - **Mouse and keyboard play** with rebindable controls and low-delay mouse look (experimental: the game was never
   designed for it).
 - **Shadow fixes:** sharp shadow edges, shadows that no longer vanish up close or pass through walls, and an option

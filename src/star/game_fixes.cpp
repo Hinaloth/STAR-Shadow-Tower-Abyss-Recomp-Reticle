@@ -1569,6 +1569,54 @@ namespace star
             }
         }
 
+        // STAR 2026-12-04 (option "reticle", a requested feature: the game has none). While a gun is out or a bow is
+        // being drawn, the renderer draws a small crosshair over the middle of the picture (pcsx2gs, HostStubs.cpp
+        // DrawReticle; a cross, a dot or a circle with a dot: reticle_style; reticle_size percent), reticle_offset game pixels (of 448) below it (the Debug page; 0 by default: shots land in the
+        // middle, up close and far off, the user found on 2026-12-04 with a gun of kind 10; the bow is not checked
+        // yet). Told every frame the player may act (this hook,
+        // which runs for the pad as well as the mouse); the renderer lets it go when it has not been told for a quarter
+        // of a second, so it never stays up through an event or a menu, where the game does not read the player's input.
+        // stepHook takes it away at once when the screen leaves play or the game's menu or an event begins.
+        // Weapon kind player + 0x51c (7, 8, 10-18 guns; 9 and 0x13 bow-like), state player + 0x555 (0 at rest or put
+        // away, 3 out or drawn, 4 firing; seen with a gun of kind 10: 1 being drawn, 5 and 6 reloading).
+        // STAR_RETICLE_LOG=1: each change of kind and state (the first 400), to learn the states.
+        bool g_reticleShown = false;
+
+        void showReticle(bool show)
+        {
+            if (show) // "<look>,<offset>,<size>" (HostStubs.cpp DrawReticle)
+                GSPcsx2Backend::SetOption("reticle", (std::to_string(live().reticleStyle.load(std::memory_order_relaxed)) + "," +
+                                                      std::to_string(live().reticleOffset.load(std::memory_order_relaxed)) + "," +
+                                                      std::to_string(live().reticleSize.load(std::memory_order_relaxed))).c_str());
+            else if (g_reticleShown)
+                GSPcsx2Backend::SetOption("reticle", "off");
+            g_reticleShown = show;
+        }
+
+        void reticleFrame(uint8_t *rdram, uint32_t player)
+        {
+            bool show = false;
+            const uint32_t inner = inRam(player) ? guestWord(rdram, player + 0x518u) & 0x1FFFFFFFu : 0u;
+            if (inRam(inner))
+            {
+                const uint8_t kind = rdram[inner + 0x51Cu], state = rdram[inner + 0x555u];
+                const bool bow = kind == 9u || kind == 0x13u;
+                const bool gun = kind == 7u || kind == 8u || (kind >= 10u && kind <= 0x12u);
+                show = live().reticle.load(std::memory_order_relaxed) && (gun || bow) && state != 0u;
+                static const bool log = [] { const char *v = std::getenv("STAR_RETICLE_LOG"); return v && *v == '1'; }();
+                static int lines = 0;
+                static unsigned was = ~0u;
+                const unsigned now = (static_cast<unsigned>(kind) << 8) | state;
+                if (log && now != was && lines < 400)
+                {
+                    ++lines;
+                    std::printf("[reticle] weapon kind %u, state %u: %s%c", kind, state, show ? "shown" : "hidden", 10);
+                }
+                was = now;
+            }
+            showReticle(show);
+        }
+
         void readInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             MouseKeys &mk = g_mouseKeys;
@@ -1592,6 +1640,7 @@ namespace star
                 }
             }
             testJoystick(rdram, mk.frame);
+            reticleFrame(rdram, getRegU32(ctx, 4));
             mk.yaw = mk.pitch = 0.0f;
             mk.active = false;
             if (live().mouseKeyboard.load(std::memory_order_relaxed))
@@ -2672,6 +2721,9 @@ namespace star
                 // and not where the frame's drawing is planned: the movie sends no drawing jobs.
                 const int state = static_cast<int>(guestWord(rdram, getRegU32(ctx, 28) - 0x7E80u));
                 live().screenState.store(state, std::memory_order_relaxed);
+                // the reticle (readInputHook) away at once out of play, in the game's menu (0x201eb8) or an event (0x201ea0)
+                if (g_reticleShown && (state != 18 || guestWord(rdram, 0x201EB8u) != 0u || guestWord(rdram, 0x201EA0u) != 0u))
+                    showReticle(false);
                 static int told = -1;
                 const int want = live().wideScreen.load(std::memory_order_relaxed) && state != 4 ? 1 : 0;
                 if (want != told)

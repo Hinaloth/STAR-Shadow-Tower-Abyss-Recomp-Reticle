@@ -30,6 +30,12 @@ namespace star
         std::atomic<bool> analogAim{false};     // right stick: turning and looking up/down follow how far it is pushed
         std::atomic<int> aimTurnPercent{100};   // turning speed with the stick fully over, 100 = the game's own
         std::atomic<int> aimLookPercent{100};   // the same for looking up and down
+        // A reticle in the middle of the picture while a gun is out or a bow drawn (game_fixes.cpp, readInputHook;
+        // drawn by pcsx2gs, HostStubs.cpp DrawReticle)
+        std::atomic<bool> reticle{true};
+        std::atomic<int> reticleStyle{0};  // its look: 0 a cross, 1 a dot, 2 a circle with a dot (reticle_style)
+        std::atomic<int> reticleSize{100}; // its size in percent (reticle_size), always about the same middle
+        std::atomic<int> reticleOffset{0}; // game pixels (of 448) below the middle (the Debug page; 0 = where shots land)
         std::atomic<bool> mouseKeyboard{false}; // mouse and keyboard play: mouse look, clicks and wheel (game_fixes.cpp)
         std::atomic<int> mouseSensitivity{100}; // percent; 100 = 0.05 degrees a count
         std::atomic<bool> mouseInvertY{false};  // the mouse pushed away looks down

@@ -492,6 +492,76 @@ void pcsx2gs::SetSwingMark(int direction)
     g_swingMarkNs.store(direction != 0 ? SwingMarkNow() : 0, std::memory_order_relaxed);
 }
 
+namespace
+{
+    std::atomic<int> g_reticleOffset{0};   // game pixels (of 448) below the middle of the picture
+    std::atomic<int> g_reticleStyle{0};    // 0 a cross, 1 a dot, 2 a circle with a dot
+    std::atomic<int> g_reticleSize{100};   // percent
+    std::atomic<long long> g_reticleNs{0}; // when the game last said to show it (0 = hidden)
+
+    // RenderOSD (GS thread). STAR 2026-12-04 (option "reticle"): a small cross, dot or circle with a dot over the middle
+    // of the picture while a gun is out or a bow drawn. The game says so every frame it reads the player's input
+    // (game_fixes.cpp, readInputHook); a quarter of a second without word and it is gone (an event, a menu). Fixed to
+    // the picture's middle: the game's camera (and the mouse's, mouse_live_view) looks through it, at any field of
+    // view, in widescreen and under the CRT filter. Shots land there (checked in play, 2026-12-04).
+    void DrawReticle(const float *rect)
+    {
+        const long long since = g_reticleNs.load(std::memory_order_relaxed);
+        if (since == 0)
+            return;
+        const double age = static_cast<double>(SwingMarkNow() - since) / 1e9;
+        if (age < 0.0 || age > 0.25)
+            return;
+        const float w = rect[2] - rect[0], h = rect[3] - rect[1];
+        if (w <= 1.0f || h <= 1.0f)
+            return;
+        const float offset = static_cast<float>(g_reticleOffset.load(std::memory_order_relaxed)) * h / 448.0f;
+        // everything is measured from the middle point c, so any size stays centred on it; the lines grow and shrink
+        // with it too, down to a pixel
+        const float unit = h / 100.0f * static_cast<float>(g_reticleSize.load(std::memory_order_relaxed)) / 100.0f;
+        const ImVec2 c(rect[0] + w * 0.5f, rect[1] + h * 0.5f + offset);
+        const float thick = std::max(1.0f, unit * 0.22f);
+        ImDrawList *list = ImGui::GetBackgroundDrawList();
+        const ImU32 shade = IM_COL32(0, 0, 0, 110), light = IM_COL32(235, 230, 215, 190); // (the swing arrow's colours)
+        const int style = g_reticleStyle.load(std::memory_order_relaxed);
+        // each look twice: a dark outline under it, then the light mark, so it shows on bright and dark ground alike
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            const ImU32 colour = pass == 0 ? shade : light;
+            const float line = pass == 0 ? thick + 2.0f : thick;
+            const float grow = pass == 0 ? 1.0f : 0.0f;
+            if (style == 1)
+            {
+                list->AddCircleFilled(c, std::max(1.0f, unit * 0.35f) + grow, colour); // a dot
+                continue;
+            }
+            if (style == 2)
+                list->AddCircle(c, unit * 1.8f, colour, 48, line); // a circle (with the dot below)
+            else
+            {
+                const float gap = unit * 0.7f, arm = unit * 1.3f; // a cross with a gap in the middle
+                const ImVec2 arms[4][2] = {
+                    {ImVec2(c.x - gap - arm, c.y), ImVec2(c.x - gap, c.y)},
+                    {ImVec2(c.x + gap, c.y), ImVec2(c.x + gap + arm, c.y)},
+                    {ImVec2(c.x, c.y - gap - arm), ImVec2(c.x, c.y - gap)},
+                    {ImVec2(c.x, c.y + gap), ImVec2(c.x, c.y + gap + arm)},
+                };
+                for (const auto &a : arms)
+                    list->AddLine(a[0], a[1], colour, line);
+            }
+            list->AddCircleFilled(c, thick * 0.5f + grow, colour); // the small dot in the middle
+        }
+    }
+}
+
+void pcsx2gs::SetReticle(bool show, int style, int offset, int size)
+{
+    g_reticleSize.store(size, std::memory_order_relaxed);
+    g_reticleStyle.store(style, std::memory_order_relaxed);
+    g_reticleOffset.store(offset, std::memory_order_relaxed);
+    g_reticleNs.store(show ? SwingMarkNow() : 0, std::memory_order_relaxed);
+}
+
 void pcsx2gs::SetOsd(const char *top, uint32_t topRgba, float topAlpha, const char *bottom)
 {
     std::lock_guard<std::mutex> lock(g_osdMutex);
@@ -1367,6 +1437,7 @@ void ImGuiManager::RenderOSD()
 
     DrawScreen();
     DrawSwingMark(g_presentRect); // STAR
+    DrawReticle(g_presentRect);   // STAR
 
     std::string top, bottom;
     uint32_t topRgba;

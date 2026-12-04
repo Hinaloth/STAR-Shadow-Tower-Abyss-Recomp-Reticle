@@ -578,6 +578,32 @@ In the game, turning on the ground starts only past 40% stick and at a fifth of 
 one speed. The hooks on `FUN_001c2db0` and `FUN_001c27c0` read the raw stick and move yaw and pitch in proportion,
 up to the game's own top speeds times the settings. Needs a control type that looks with the right stick.
 
+### Reticle (`reticle`, `reticle_style`, `reticle_size`, `reticle_offset`; 2026-12-04)
+
+The game has no reticle. With `reticle` on, a small crosshair is drawn over the middle of the picture while a gun is
+out or a bow is drawn, and nowhere else.
+
+- **When.** `readInputHook` (`game_fixes.cpp`, `reticleFrame`) looks at the weapon kind (player + 0x51c: 7, 8, 10-18
+  guns, 9 and 0x13 bows) and state (player + 0x555) every frame the player may act, for the pad and the mouse alike,
+  and shows it for any state but 0. Seen with a gun of kind 10: 1 being drawn, 3 out, 4 firing, 5 and 6 reloading,
+  0 put away. That hook does not run in events or the game's menus, so the renderer drops the reticle a quarter of a
+  second after it was last told; `stepHook` takes it away at once when the screen state leaves play (18) or 0x201eb8
+  (the menu) or 0x201ea0 (an event) is set.
+- **Looks** (`reticle_style`): a cross with a gap, a dot, or a circle with a dot; each light over a dark outline.
+  `reticle_size` (25-300%) scales every measure about the middle point, lines included (down to a pixel). The
+  weapon kind is known, so a look for each kind of gun could follow once it is known which kind is which (the log
+  below tells the kind of the gun in hand).
+- **How.** The option `reticle` of the renderer (`Bridge.cpp`; "off", or "<look>,<offset>,<size>"): `DrawReticle` in
+  `HostStubs.cpp`, beside the swing arrow's `DrawSwingMark`, drawn with ImGui over the present rectangle at each
+  picture shown. The middle of that rectangle is the camera's axis at any field of view, in widescreen and under the
+  CRT filter; with `mouse_live_view` the picture's camera is the mouse's newest, which the reticle follows as the
+  picture does. Like every overlay it is not in renderer snapshots.
+- **Where shots land.** In the middle: checked in play with a gun of kind 10, against a wall up close and far off
+  (a fixed angle off the view would show at both distances, a shot leaving from the gun below the eye only up close;
+  neither showed). Bows are not checked yet. `reticle_offset` (the Debug page, Testing; game pixels of 448, positive
+  lower, 0 by default) is kept for a player who finds otherwise.
+- `STAR_RETICLE_LOG=1`: each change of weapon kind and state, and whether the reticle shows.
+
 ### Mouse and keyboard, and rebinding
 
 While the keyboard or mouse was used last, the game is told control type 4; the controller keeps the player's own
@@ -871,6 +897,7 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `STAR_KBM_TEST=<from>-<to>:<dx>:<dy>:<buttons>:<wheel>,...` | Scripted mouse and (bits 8+) keys, per game frame |
 | `STAR_LIVE_TEST=<x>:<y>[:<from>:<to>[:<swing>]]` | A steady or swinging test mouse in real time |
 | `STAR_KBM_LOG=1` | What the mouse code added to the pad each frame |
+| `STAR_RETICLE_LOG=1` | The weapon kind and state as they change, and whether the reticle shows |
 | `PS2X_PCSX2_SNAPSHOT_DIR`, `PS2X_PCSX2_SNAPSHOT_EVERY` | Renderer snapshots (BMP; `tools/bmp2png.py`) |
 | `PS2X_PCSX2_PRESENT_DUMP=<folder>:<first>:<last>` | The pictures exactly as presented |
 | `PS2X_PCSX2_PRESENT_DUMP_SHADED=1` (+ `PS2X_WINDOW_SIZE=<w>x<h>`) | Those pictures after the present shader (the CRT filter), window-sized |
@@ -934,3 +961,7 @@ self-shadows and STAR has widescreen. A settings file from before 0.9.2 (it has 
 preset is read as that preset is now: until then the launcher wrote `custom` as soon as a value left its preset,
 so a named preset means the player chose it. A file of the player's own settings keeps every line, and
 widescreen, which it does not have, is off for it.
+
+An option newer than a settings file (no line for it: `reticle` in a file of 0.9.3) takes the value of the preset the
+file names, so the preset still holds and shows as chosen; in a file of the player's own (`custom`) it takes the
+program's own value, the STAR preset's (`options::withFallbacks`).

@@ -8,9 +8,9 @@ file="STAR settings.ini"
 defaults=(
     resolution=3 widescreen=on fov=75 fxaa=on trilinear_filtering=off anisotropic_filtering=off smooth_60fps=on smooth_pictures=auto sharp_shadows=on near_shadows=on self_shadows=off
     shadow_walls=on flicker_filter=off glow=on crt_filter=off crt_lines=224
-    text_fixes=on late_input=on analog_aim=on aim_turn_speed=100 aim_look_speed=100
+    text_fixes=on late_input=on analog_aim=on aim_turn_speed=100 aim_look_speed=100 reticle=on reticle_style=cross reticle_size=100
     mouse_keyboard=on mouse_sensitivity=100 mouse_live_view=on mouse_invert_y=off gun_button=toggle
-    melee_swings=buttons mouse_slowdown=full debug_menu=off record_pictures=off record_keep=5
+    melee_swings=buttons mouse_slowdown=full debug_menu=off reticle_offset=0 record_pictures=off record_keep=5
     disc_image= preset= custom= check_updates=on
     joy_device= joy_up= joy_down= joy_left= joy_right= joy_triangle= joy_circle= joy_cross= joy_square=
     joy_l1= joy_l2= joy_r1= joy_r2= joy_select= joy_start= joy_lstick_up= joy_lstick_right= joy_l3=

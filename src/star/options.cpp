@@ -144,6 +144,21 @@ namespace star::options
                          {nullptr, nullptr, nullptr}, false, {75, 300, "%d%%", 100, kFastCamera, "%d%% (PS2 Default)"}});
             t.push_back({"aim_look_speed", Page::Gameplay, "Aiming", "Up and down speed", "", {}, false, "100", {nullptr, nullptr, nullptr},
                          false, {75, 300, "%d%%", 100, kFastCamera, "%d%% (PS2 Default)"}});
+            // (2026-12-04, a requested feature: the game has none. Shown only while a gun is out or a bow is drawn;
+            // game_fixes.cpp readInputHook, drawn by pcsx2gs (HostStubs.cpp DrawReticle). In the middle of the picture:
+            // the user checked that shots land there, up close and far off. reticle_offset, on the Debug page, moves it.)
+            t.push_back({"reticle", Page::Gameplay, "Aiming", "Reticle with ranged weapons",
+                         "A small crosshair in the middle of the screen while a gun is out or a bow is drawn; hidden otherwise. "
+                         "Shots land where it points.",
+                         kOnOff, true, "on", {"off", "off", "on"}});
+            // (2026-12-04, the user's: "a cross, a dot, a circle with a dot". The game tells the weapon's kind, so a look
+            // for each kind of gun could follow once it is known which kind is which.)
+            t.push_back({"reticle_style", Page::Gameplay, "Aiming", "Reticle look", "",
+                         {{"cross", "Cross"}, {"dot", "Dot"}, {"circle", "Circle with a dot"}}, false, "cross", {nullptr, nullptr, nullptr},
+                         false, {}, "reticle"});
+            // (2026-12-04, the user's: a size slider, so it "can be there without being intrusive"; it stays centred)
+            t.push_back({"reticle_size", Page::Gameplay, "Aiming", "Reticle size", "", {}, false, "100", {nullptr, nullptr, nullptr},
+                         false, {25, 300, "%d%%", 100, nullptr, "%d%% (Default)"}, "reticle"});
             // ---- Experimental ----
             t.push_back({"mouse_keyboard", Page::Experimental, "Mouse and keyboard", "Mouse and keyboard",
                          "Click the game to give it the mouse; Alt+Tab or the F2 menu take it back. A controller keeps working. "
@@ -200,6 +215,12 @@ namespace star::options
                          "Also turns on two developer keys: F8 saves a memory dump (about 32 MB a press) and F10 saves one "
                          "frame's drawing data, both into the program's folder.",
                          kOnOff, true, "off", {nullptr, nullptr, nullptr}, true});
+            // (2026-12-04, the user's: kept as a debug option "so if anyone has a problem they can adjust it on their end".
+            // 0 = the middle, where the user found shots land up close and far off.)
+            t.push_back({"reticle_offset", Page::Debug, "Testing", "Reticle height",
+                         "Moves the reticle up or down, in the game's own pixels (448 from top to bottom; positive is lower). "
+                         "Shots land in the middle: change this only if they do not for you.",
+                         {}, false, "0", {nullptr, nullptr, nullptr}, false, {-40, 80, "%d px", 0, nullptr, "%d px (middle)"}});
             return t;
         }
 
@@ -495,6 +516,11 @@ namespace star::options
         {
             const auto found = fromFile.find(one.key);
             std::string value = found != fromFile.end() && !found->second.empty() ? found->second : std::string(one.fallback);
+            // (2026-12-04) an option newer than the file (no line: reticle, for a file of 0.9.3) takes the value of the
+            // preset the file names, so the preset still holds; a file of the player's own takes the program's own
+            const bool missing = found == fromFile.end() || found->second.empty();
+            if (missing && named >= 0 && one.presets[named])
+                value = one.presets[named];
             if (preset && one.presets[named])
                 value = one.presets[named];
             // the other spellings the program reads (main.cpp loadSettings), for every on / off option (a switch, or

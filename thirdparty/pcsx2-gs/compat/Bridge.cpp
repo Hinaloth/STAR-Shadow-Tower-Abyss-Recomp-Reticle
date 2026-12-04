@@ -1459,6 +1459,13 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "swing_mark") == 0) // STAR: HostStubs.cpp, the arrow head of the next swing
         pcsx2gs::SetSwingMark(std::atoi(value));
+    else if (std::strcmp(key, "reticle") == 0) // STAR: HostStubs.cpp, the reticle: "<look>,<pixels below the middle>,<size %>" (shown again now), or "off"
+    {
+        const char *comma = std::strchr(value, ',');
+        const char *second = comma ? std::strchr(comma + 1, ',') : nullptr;
+        pcsx2gs::SetReticle(std::strcmp(value, "off") != 0, std::clamp(std::atoi(value), 0, 2), comma ? std::clamp(std::atoi(comma + 1), -224, 224) : 0,
+                            second ? std::clamp(std::atoi(second + 1), 10, 400) : 100);
+    }
     else if (std::strcmp(key, "ring") == 0) // STAR: GSRenderer.cpp, the last pictures
         pcsx2gs::g_ringOn.store(*value == '1', std::memory_order_relaxed);
     else if (std::strcmp(key, "ring_save") == 0)

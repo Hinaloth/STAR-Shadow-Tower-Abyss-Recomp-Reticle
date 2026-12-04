@@ -222,6 +222,35 @@ namespace
                     setting = std::to_string(percent);
                 }
             }
+            else if (name == "reticle_style")
+            {
+                if (value == "cross" || value == "dot" || value == "circle")
+                {
+                    variable = "STAR_RETICLE_STYLE";
+                    setting = value;
+                }
+            }
+            else if (name == "reticle_size")
+            {
+                // percent of the reticle's own size
+                const int percent = std::atoi(value.c_str());
+                if (percent >= 25 && percent <= 300)
+                {
+                    variable = "STAR_RETICLE_SIZE";
+                    setting = std::to_string(percent);
+                }
+            }
+            else if (name == "reticle_offset")
+            {
+                // game pixels below the middle of the picture (of 448); negative above
+                const bool number = !value.empty() && value.find_first_not_of("-0123456789") == std::string::npos;
+                const int pixels = std::atoi(value.c_str());
+                if (number && pixels >= -40 && pixels <= 80)
+                {
+                    variable = "STAR_RETICLE_OFFSET";
+                    setting = std::to_string(pixels);
+                }
+            }
             else if (name == "record_keep")
             {
                 // how many F1 catches (logs/pictures_<n>, about 250 MB each) are kept; 0 = all
@@ -339,6 +368,8 @@ namespace
                     variable = "STAR_ANALOG_AIM";
                 else if (name == "text_fixes")
                     variable = "STAR_TEXT_FIXES";
+                else if (name == "reticle")
+                    variable = "STAR_RETICLE";
                 else if (name == "mouse_keyboard")
                     variable = "STAR_MOUSE_KEYBOARD";
                 else if (name == "mouse_invert_y")
