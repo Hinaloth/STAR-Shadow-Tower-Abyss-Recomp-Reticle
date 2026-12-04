@@ -151,11 +151,18 @@ namespace star::options
                          "A small crosshair in the middle of the screen while a gun is out or a bow is drawn; hidden otherwise. "
                          "Shots land where it points.",
                          kOnOff, true, "on", {"off", "off", "on"}});
-            // (2026-12-04, the user's: "a cross, a dot, a circle with a dot". The game tells the weapon's kind, so a look
-            // for each kind of gun could follow once it is known which kind is which.)
+            // (2026-12-04, the user's: "a cross, a dot, a circle with a dot", then a look for each weapon: game_fixes.cpp,
+            // kReticleWeapons. The order is live().reticleStyle's.)
             t.push_back({"reticle_style", Page::Gameplay, "Aiming", "Reticle look", "",
-                         {{"cross", "Cross"}, {"dot", "Dot"}, {"circle", "Circle with a dot"}}, false, "cross", {nullptr, nullptr, nullptr},
-                         false, {}, "reticle"});
+                         {{"auto", "Automatic (by weapon)",
+                           "Each weapon its own: a dot for handguns, rifles and bows; an empty circle for the Ingram, the RPK "
+                           "and the M3; a cross for the Panzerfaust and the Grenade Launcher; none for the SSG69, which has its "
+                           "own scope."},
+                          {"cross", "Cross"},
+                          {"dot", "Dot"},
+                          {"circle", "Circle with a dot"},
+                          {"ring", "Empty circle"}},
+                         false, "auto", {nullptr, nullptr, nullptr}, false, {}, "reticle"});
             // (2026-12-04, the user's: a size slider, so it "can be there without being intrusive"; it stays centred)
             t.push_back({"reticle_size", Page::Gameplay, "Aiming", "Reticle size", "", {}, false, "100", {nullptr, nullptr, nullptr},
                          false, {25, 300, "%d%%", 100, nullptr, "%d%% (Default)"}, "reticle"});
@@ -218,8 +225,9 @@ namespace star::options
             // (2026-12-04, the user's: kept as a debug option "so if anyone has a problem they can adjust it on their end".
             // 0 = the middle, where the user found shots land up close and far off.)
             t.push_back({"reticle_offset", Page::Debug, "Testing", "Reticle height",
-                         "Moves the reticle up or down, in the game's own pixels (448 from top to bottom; positive is lower). "
-                         "Shots land in the middle: change this only if they do not for you.",
+                         "Moves the reticle up or down, in the game's own pixels (448 from top to bottom; positive is lower), "
+                         "for every weapon. It is already where shots land (with a bow a little lower, where its arrows fly true): "
+                         "change this only if they do not for you.",
                          {}, false, "0", {nullptr, nullptr, nullptr}, false, {-40, 80, "%d px", 0, nullptr, "%d px (middle)"}});
             return t;
         }

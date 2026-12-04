@@ -1570,24 +1570,86 @@ namespace star
         }
 
         // STAR 2026-12-04 (option "reticle", a requested feature: the game has none). While a gun is out or a bow is
-        // being drawn, the renderer draws a small crosshair over the middle of the picture (pcsx2gs, HostStubs.cpp
-        // DrawReticle; a cross, a dot or a circle with a dot: reticle_style; reticle_size percent), reticle_offset game pixels (of 448) below it (the Debug page; 0 by default: shots land in the
-        // middle, up close and far off, the user found on 2026-12-04 with a gun of kind 10; the bow is not checked
-        // yet). Told every frame the player may act (this hook,
-        // which runs for the pad as well as the mouse); the renderer lets it go when it has not been told for a quarter
-        // of a second, so it never stays up through an event or a menu, where the game does not read the player's input.
-        // stepHook takes it away at once when the screen leaves play or the game's menu or an event begins.
+        // being drawn, the renderer draws a small mark over the middle of the picture (pcsx2gs, HostStubs.cpp
+        // DrawReticle): its look (reticle_style; Automatic = the weapon's own, kReticleWeapons), its size
+        // (reticle_size), and the player's own height on top (reticle_offset, the Debug page).
+        // Told every frame the player may act (this hook, which runs for the pad as well as the mouse); the renderer
+        // lets it go when it has not been told for a quarter of a second, so it never stays up through an event or a
+        // menu, where the game does not read the player's input. stepHook takes it away at once when the screen leaves
+        // play or the game's menu or an event begins.
         // Weapon kind player + 0x51c (7, 8, 10-18 guns; 9 and 0x13 bow-like), state player + 0x555 (0 at rest or put
-        // away, 3 out or drawn, 4 firing; seen with a gun of kind 10: 1 being drawn, 5 and 6 reloading).
-        // STAR_RETICLE_LOG=1: each change of kind and state (the first 400), to learn the states.
+        // away, 3 out or drawn, 4 firing; seen with guns: 1 being drawn, 5 and 6 reloading; with a bow: 1 drawing, 2
+        // let down).
+        // STAR_RETICLE_LOG=1: each change of kind and state (the first 2000), to learn the states.
+        constexpr int kLookCross = 0, kLookDot = 1, kLookCircleDot = 2, kLookRing = 3, kLookNone = -1; // DrawReticle's
+        struct ReticleWeapon
+        {
+            uint8_t kind;
+            int look;        // with reticle_style Automatic
+            float dropAt75;  // game pixels (of 448) below the middle at field of view 75, where shots fly true
+            const char *what;
+        };
+        // Every ranged kind with its weapons (items 800-1009: the definition's half word + 0x20; read from the game's own
+        // tables, 2026-12-04). The looks are the user's (2026-12-04): a dot for the precise ones, an empty circle for
+        // those that spray ("spray and pray, it might not even need a reticle"), a cross for the Panzerfaust ("precise
+        // but hits everything"), none for the SSG69, which has a scope of its own. The Grenade Launcher (a cross, as the
+        // Panzerfaust) and the Flintlock Gun (a dot) were not named: chosen here.
+        // Where shots land: guns in the middle, checked with kind 10 up close and far off and with every other gun
+        // (2026-12-04). Bows shoot a little below the line of sight: arrows fly true 12 game pixels below the middle at
+        // field of view 75 (then they fall), bolts of the Catapult Bow 6. Those are angles (about 1.65 and 0.83
+        // degrees), so the pixels are worked out for the field of view set: reticleDrop. (The crossbow's is the least
+        // sure: maybe a hair to the right too, not corrected.)
+        constexpr ReticleWeapon kReticleWeapons[] = {
+            {7u, kLookDot, 0.0f, "Super Blackhawk, S&W No. 2"},
+            {8u, kLookDot, 0.0f, "Derringer"},
+            {9u, kLookDot, 12.0f, "bow: Wood Bow, Courtesy Bow, Pit Tanu, Quest, Pierce-All"},
+            {10u, kLookDot, 0.0f, "Government M1911, Model 14 Nambu"},
+            {11u, kLookRing, 0.0f, "M3 Super 90"},
+            {12u, kLookNone, 0.0f, "SSG69 (a scope of its own)"},
+            {13u, kLookCross, 0.0f, "Grenade Launcher"},
+            {14u, kLookDot, 0.0f, "Flintlock Gun"},
+            {15u, kLookRing, 0.0f, "Ingram M11"},
+            {16u, kLookRing, 0.0f, "RPK"},
+            {17u, kLookDot, 0.0f, "AR-15, M14"},
+            {18u, kLookCross, 0.0f, "Panzerfaust"},
+            {0x13u, kLookDot, 6.0f, "crossbow: Catapult Bow, Blaze / Frost Falconry"},
+        };
+        // (not met: every ranged kind is in the table)
+        constexpr ReticleWeapon kReticleOtherGun = {0u, kLookCross, 0.0f, "gun"};
+
+        const ReticleWeapon &reticleWeapon(uint8_t kind)
+        {
+            for (const ReticleWeapon &one : kReticleWeapons)
+                if (one.kind == kind)
+                    return one;
+            return kReticleOtherGun;
+        }
+
+        // An angle below the line of sight, given as game pixels at field of view 75, in game pixels at the field of
+        // view set: the vertical half angle is atan(0.7 x tan(fov / 2)) at 4:3, and the same in widescreen (the view
+        // keeps its height), so pixels75 x tan(37.5 deg) / tan(fov / 2).
+        float reticleDrop(float pixelsAt75)
+        {
+            if (pixelsAt75 == 0.0f)
+                return 0.0f;
+            constexpr double kRad = 3.14159265358979323846 / 180.0;
+            const int fov = std::clamp(live().fovDegrees.load(std::memory_order_relaxed), 40, 150);
+            return static_cast<float>(pixelsAt75 * std::tan(37.5 * kRad) / std::tan(fov * 0.5 * kRad));
+        }
+
         bool g_reticleShown = false;
 
-        void showReticle(bool show)
+        // look: DrawReticle's; drop: game pixels below the middle for the weapon in hand, on top of reticle_offset
+        void showReticle(bool show, int look = kLookCross, float drop = 0.0f)
         {
             if (show) // "<look>,<offset>,<size>" (HostStubs.cpp DrawReticle)
-                GSPcsx2Backend::SetOption("reticle", (std::to_string(live().reticleStyle.load(std::memory_order_relaxed)) + "," +
-                                                      std::to_string(live().reticleOffset.load(std::memory_order_relaxed)) + "," +
-                                                      std::to_string(live().reticleSize.load(std::memory_order_relaxed))).c_str());
+            {
+                char text[64];
+                std::snprintf(text, sizeof(text), "%d,%.2f,%d", look,
+                              static_cast<float>(live().reticleOffset.load(std::memory_order_relaxed)) + drop,
+                              live().reticleSize.load(std::memory_order_relaxed));
+                GSPcsx2Backend::SetOption("reticle", text);
+            }
             else if (g_reticleShown)
                 GSPcsx2Backend::SetOption("reticle", "off");
             g_reticleShown = show;
@@ -1596,25 +1658,33 @@ namespace star
         void reticleFrame(uint8_t *rdram, uint32_t player)
         {
             bool show = false;
+            int look = kLookCross;
+            float drop = 0.0f;
             const uint32_t inner = inRam(player) ? guestWord(rdram, player + 0x518u) & 0x1FFFFFFFu : 0u;
             if (inRam(inner))
             {
                 const uint8_t kind = rdram[inner + 0x51Cu], state = rdram[inner + 0x555u];
                 const bool bow = kind == 9u || kind == 0x13u;
                 const bool gun = kind == 7u || kind == 8u || (kind >= 10u && kind <= 0x12u);
-                show = live().reticle.load(std::memory_order_relaxed) && (gun || bow) && state != 0u;
+                const ReticleWeapon &weapon = reticleWeapon(kind);
+                // reticle_style: 0 Automatic (the weapon's own), else 1 cross, 2 dot, 3 circle with a dot, 4 empty circle
+                const int style = live().reticleStyle.load(std::memory_order_relaxed);
+                look = style == 0 ? weapon.look : std::clamp(style - 1, 0, 3);
+                drop = reticleDrop(weapon.dropAt75);
+                show = live().reticle.load(std::memory_order_relaxed) && (gun || bow) && state != 0u && look != kLookNone;
                 static const bool log = [] { const char *v = std::getenv("STAR_RETICLE_LOG"); return v && *v == '1'; }();
                 static int lines = 0;
                 static unsigned was = ~0u;
                 const unsigned now = (static_cast<unsigned>(kind) << 8) | state;
-                if (log && now != was && lines < 400)
+                if (log && now != was && lines < 2000)
                 {
                     ++lines;
-                    std::printf("[reticle] weapon kind %u, state %u: %s%c", kind, state, show ? "shown" : "hidden", 10);
+                    std::printf("[reticle] weapon kind %u (%s), state %u: %s, look %d, %.2f px lower%c", kind,
+                                gun || bow ? weapon.what : "not ranged", state, show ? "shown" : "hidden", look, drop, 10);
                 }
                 was = now;
             }
-            showReticle(show);
+            showReticle(show, look, drop);
         }
 
         void readInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

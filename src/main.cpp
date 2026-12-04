@@ -224,7 +224,7 @@ namespace
             }
             else if (name == "reticle_style")
             {
-                if (value == "cross" || value == "dot" || value == "circle")
+                if (value == "auto" || value == "cross" || value == "dot" || value == "circle" || value == "ring")
                 {
                     variable = "STAR_RETICLE_STYLE";
                     setting = value;

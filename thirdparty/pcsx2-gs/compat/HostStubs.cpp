@@ -494,8 +494,8 @@ void pcsx2gs::SetSwingMark(int direction)
 
 namespace
 {
-    std::atomic<int> g_reticleOffset{0};   // game pixels (of 448) below the middle of the picture
-    std::atomic<int> g_reticleStyle{0};    // 0 a cross, 1 a dot, 2 a circle with a dot
+    std::atomic<float> g_reticleOffset{0.0f}; // game pixels (of 448) below the middle of the picture
+    std::atomic<int> g_reticleStyle{0};    // 0 a cross, 1 a dot, 2 a circle with a dot, 3 an empty circle
     std::atomic<int> g_reticleSize{100};   // percent
     std::atomic<long long> g_reticleNs{0}; // when the game last said to show it (0 = hidden)
 
@@ -515,7 +515,7 @@ namespace
         const float w = rect[2] - rect[0], h = rect[3] - rect[1];
         if (w <= 1.0f || h <= 1.0f)
             return;
-        const float offset = static_cast<float>(g_reticleOffset.load(std::memory_order_relaxed)) * h / 448.0f;
+        const float offset = g_reticleOffset.load(std::memory_order_relaxed) * h / 448.0f;
         // everything is measured from the middle point c, so any size stays centred on it; the lines grow and shrink
         // with it too, down to a pixel
         const float unit = h / 100.0f * static_cast<float>(g_reticleSize.load(std::memory_order_relaxed)) / 100.0f;
@@ -535,8 +535,12 @@ namespace
                 list->AddCircleFilled(c, std::max(1.0f, unit * 0.35f) + grow, colour); // a dot
                 continue;
             }
-            if (style == 2)
-                list->AddCircle(c, unit * 1.8f, colour, 48, line); // a circle (with the dot below)
+            if (style == 2 || style == 3)
+            {
+                list->AddCircle(c, unit * 1.8f, colour, 48, line); // a circle (with the dot below, or empty)
+                if (style == 3)
+                    continue;
+            }
             else
             {
                 const float gap = unit * 0.7f, arm = unit * 1.3f; // a cross with a gap in the middle
@@ -554,7 +558,7 @@ namespace
     }
 }
 
-void pcsx2gs::SetReticle(bool show, int style, int offset, int size)
+void pcsx2gs::SetReticle(bool show, int style, float offset, int size)
 {
     g_reticleSize.store(size, std::memory_order_relaxed);
     g_reticleStyle.store(style, std::memory_order_relaxed);

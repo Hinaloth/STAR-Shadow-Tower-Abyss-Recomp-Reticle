@@ -1463,7 +1463,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
     {
         const char *comma = std::strchr(value, ',');
         const char *second = comma ? std::strchr(comma + 1, ',') : nullptr;
-        pcsx2gs::SetReticle(std::strcmp(value, "off") != 0, std::clamp(std::atoi(value), 0, 2), comma ? std::clamp(std::atoi(comma + 1), -224, 224) : 0,
+        pcsx2gs::SetReticle(std::strcmp(value, "off") != 0, std::clamp(std::atoi(value), 0, 3),
+                            comma ? std::clamp(static_cast<float>(std::atof(comma + 1)), -224.0f, 224.0f) : 0.0f,
                             second ? std::clamp(std::atoi(second + 1), 10, 400) : 100);
     }
     else if (std::strcmp(key, "ring") == 0) // STAR: GSRenderer.cpp, the last pictures

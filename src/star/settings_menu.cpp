@@ -83,7 +83,7 @@ namespace star
                 {"aim_turn_speed", std::to_string(s.aimTurnPercent.load())},
                 {"aim_look_speed", std::to_string(s.aimLookPercent.load())},
                 {"reticle", s.reticle.load() ? "on" : "off"},
-                {"reticle_style", s.reticleStyle.load() == 2 ? "circle" : s.reticleStyle.load() == 1 ? "dot" : "cross"},
+                {"reticle_style", options::option("reticle_style").choices[static_cast<size_t>(std::clamp(s.reticleStyle.load(), 0, 4))].value},
                 {"reticle_size", std::to_string(s.reticleSize.load())},
                 {"reticle_offset", std::to_string(s.reticleOffset.load())},
                 {"mouse_keyboard", s.mouseKeyboard.load() ? "on" : "off"},
@@ -402,7 +402,7 @@ namespace star
             }
             if (reticle)
             {
-                int style = std::clamp(s.reticleStyle.load(), 0, 2); // (the table's order: cross, dot, circle)
+                int style = std::clamp(s.reticleStyle.load(), 0, 4); // (the table's order: auto, cross, dot, circle, ring)
                 if (page.combo("reticle_style", style, 320.0f))
                 {
                     s.reticleStyle.store(style);
@@ -861,7 +861,7 @@ namespace star
         {
             const char *style = std::getenv("STAR_RETICLE_STYLE");
             const std::string value = style ? style : "";
-            s.reticleStyle.store(value == "circle" ? 2 : value == "dot" ? 1 : 0);
+            s.reticleStyle.store(std::max(0, options::choiceIndex(options::option("reticle_style"), value))); // (Automatic unless set)
         }
         if (const char *size = std::getenv("STAR_RETICLE_SIZE"); size && *size)
             s.reticleSize.store(std::clamp(std::atoi(size), 25, 300));

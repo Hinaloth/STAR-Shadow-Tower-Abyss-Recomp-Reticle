@@ -580,29 +580,56 @@ up to the game's own top speeds times the settings. Needs a control type that lo
 
 ### Reticle (`reticle`, `reticle_style`, `reticle_size`, `reticle_offset`; 2026-12-04)
 
-The game has no reticle. With `reticle` on, a small crosshair is drawn over the middle of the picture while a gun is
-out or a bow is drawn, and nowhere else.
+The game has no reticle. With `reticle` on, a small mark is drawn over the middle of the picture while a gun is out
+or a bow is drawn, and nowhere else.
 
-- **When.** `readInputHook` (`game_fixes.cpp`, `reticleFrame`) looks at the weapon kind (player + 0x51c: 7, 8, 10-18
-  guns, 9 and 0x13 bows) and state (player + 0x555) every frame the player may act, for the pad and the mouse alike,
-  and shows it for any state but 0. Seen with a gun of kind 10: 1 being drawn, 3 out, 4 firing, 5 and 6 reloading,
-  0 put away. That hook does not run in events or the game's menus, so the renderer drops the reticle a quarter of a
-  second after it was last told; `stepHook` takes it away at once when the screen state leaves play (18) or 0x201eb8
-  (the menu) or 0x201ea0 (an event) is set.
-- **Looks** (`reticle_style`): a cross with a gap, a dot, or a circle with a dot; each light over a dark outline.
-  `reticle_size` (25-300%) scales every measure about the middle point, lines included (down to a pixel). The
-  weapon kind is known, so a look for each kind of gun could follow once it is known which kind is which (the log
-  below tells the kind of the gun in hand).
+- **When.** `readInputHook` (`game_fixes.cpp`, `reticleFrame`) looks at the weapon kind (player + 0x51c) and state
+  (player + 0x555) every frame the player may act, for the pad and the mouse alike, and shows it for any state but
+  0. Seen with guns: 1 being drawn, 3 out, 4 firing, 5 and 6 reloading, 0 put away; with a bow: 1 drawing, 3 drawn,
+  4 shooting, 2 let down. That hook does not run in events or the game's menus, so the renderer drops the reticle a
+  quarter of a second after it was last told; `stepHook` takes it away at once when the screen state leaves play
+  (18) or 0x201eb8 (the menu) or 0x201ea0 (an event) is set.
+- **The ranged kinds** (an item's definition, half word + 0x20; read from the game's tables with an F8 dump):
+
+  | Kind | Weapons | Automatic look | Below the middle at fov 75 |
+  |---|---|---|---|
+  | 7 | Super Blackhawk, S&W No. 2 | dot | 0 |
+  | 8 | Derringer | dot | 0 |
+  | 9 | Wood Bow, Courtesy Bow, Pit Tanu, Quest, Pierce-All (all bows) | dot | 12 |
+  | 10 | Government M1911, Model 14 Nambu | dot | 0 |
+  | 11 | M3 Super 90 | empty circle | 0 |
+  | 12 | SSG69 | none (a scope of its own) | 0 |
+  | 13 | Grenade Launcher | cross | 0 |
+  | 14 | Flintlock Gun | dot | 0 |
+  | 15 | Ingram M11 | empty circle | 0 |
+  | 16 | RPK | empty circle | 0 |
+  | 17 | AR-15, M14 | dot | 0 |
+  | 18 | Panzerfaust | cross | 0 |
+  | 19 | Catapult Bow, Blaze / Frost Falconry (crossbows) | dot | 6 |
+
+  `kReticleWeapons`. The looks are the user's choice (the Grenade Launcher's and the Flintlock Gun's were not named
+  and were chosen to match). Every kind was checked in play (2026-12-04); weapons of one kind share their look and
+  their place (the variants of a weapon are items of their own of the same kind). `reticle_style` = auto uses them; cross, dot, circle (with a dot) or ring (empty) is
+  the same look for every weapon. `reticle_size` (25-300%) scales every measure about the middle point, lines
+  included (down to a pixel).
+- **Where shots land.** Guns: in the middle, checked in play with kind 10 against a wall up close and far off (a
+  fixed angle off the view would show at both distances, a shot leaving from the gun below the eye only up close;
+  neither showed), and with every other gun, the Grenade Launcher included. Bows shoot a little below the line of sight: a bow's arrows
+  fly true 12 game pixels below the middle at field of view 75 and fall after that, a crossbow's bolts 6, so the
+  reticle marks where they fly true. Those are angles (about 1.65 and 0.83 degrees): `reticleDrop` works out the
+  pixels for the field of view set, pixels75 x tan(37.5) / tan(fov / 2) (the vertical half angle is
+  atan(0.7 x tan(fov / 2)), and widescreen keeps it). The crossbow is the least sure: its bolts may leave a hair to the
+  right of the middle (a couple of screen pixels at 3x), and its 6 may want refining; not corrected yet. `reticle_offset` (the Debug page, Testing; game pixels of 448,
+  positive lower, 0 by default) moves it for every weapon on top of that, for a player who finds otherwise.
 - **How.** The option `reticle` of the renderer (`Bridge.cpp`; "off", or "<look>,<offset>,<size>"): `DrawReticle` in
   `HostStubs.cpp`, beside the swing arrow's `DrawSwingMark`, drawn with ImGui over the present rectangle at each
-  picture shown. The middle of that rectangle is the camera's axis at any field of view, in widescreen and under the
-  CRT filter; with `mouse_live_view` the picture's camera is the mouse's newest, which the reticle follows as the
-  picture does. Like every overlay it is not in renderer snapshots.
-- **Where shots land.** In the middle: checked in play with a gun of kind 10, against a wall up close and far off
-  (a fixed angle off the view would show at both distances, a shot leaving from the gun below the eye only up close;
-  neither showed). Bows are not checked yet. `reticle_offset` (the Debug page, Testing; game pixels of 448, positive
-  lower, 0 by default) is kept for a player who finds otherwise.
-- `STAR_RETICLE_LOG=1`: each change of weapon kind and state, and whether the reticle shows.
+  picture shown, light over a dark outline. The middle of that rectangle is the camera's axis at any field of view,
+  in widescreen and under the CRT filter; with `mouse_live_view` the picture's camera is the mouse's newest, which
+  the reticle follows as the picture does. Like every overlay it is not in renderer snapshots.
+- `STAR_RETICLE_LOG=1`: each change of weapon kind and state, the look and the drop (the first 2000).
+- **The F8 key** (with the Debug tools on) writes the RAM dump and then closed the program once during the VU1 trace
+  that follows it (2026-12-04, not looked into); the dump was whole. The table above came from such a dump: the
+  items' names at *(*(0x202160)), their definitions at *(0x2022b0) + 0x90 x number.
 
 ### Mouse and keyboard, and rebinding
 
@@ -897,7 +924,7 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `STAR_KBM_TEST=<from>-<to>:<dx>:<dy>:<buttons>:<wheel>,...` | Scripted mouse and (bits 8+) keys, per game frame |
 | `STAR_LIVE_TEST=<x>:<y>[:<from>:<to>[:<swing>]]` | A steady or swinging test mouse in real time |
 | `STAR_KBM_LOG=1` | What the mouse code added to the pad each frame |
-| `STAR_RETICLE_LOG=1` | The weapon kind and state as they change, and whether the reticle shows |
+| `STAR_RETICLE_LOG=1` | The weapon kind and state as they change, whether the reticle shows, its look and drop |
 | `PS2X_PCSX2_SNAPSHOT_DIR`, `PS2X_PCSX2_SNAPSHOT_EVERY` | Renderer snapshots (BMP; `tools/bmp2png.py`) |
 | `PS2X_PCSX2_PRESENT_DUMP=<folder>:<first>:<last>` | The pictures exactly as presented |
 | `PS2X_PCSX2_PRESENT_DUMP_SHADED=1` (+ `PS2X_WINDOW_SIZE=<w>x<h>`) | Those pictures after the present shader (the CRT filter), window-sized |

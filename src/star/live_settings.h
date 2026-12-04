@@ -33,7 +33,8 @@ namespace star
         // A reticle in the middle of the picture while a gun is out or a bow drawn (game_fixes.cpp, readInputHook;
         // drawn by pcsx2gs, HostStubs.cpp DrawReticle)
         std::atomic<bool> reticle{true};
-        std::atomic<int> reticleStyle{0};  // its look: 0 a cross, 1 a dot, 2 a circle with a dot (reticle_style)
+        // its look (reticle_style): 0 Automatic (each weapon's own), 1 a cross, 2 a dot, 3 a circle with a dot, 4 an empty circle
+        std::atomic<int> reticleStyle{0};
         std::atomic<int> reticleSize{100}; // its size in percent (reticle_size), always about the same middle
         std::atomic<int> reticleOffset{0}; // game pixels (of 448) below the middle (the Debug page; 0 = where shots land)
         std::atomic<bool> mouseKeyboard{false}; // mouse and keyboard play: mouse look, clicks and wheel (game_fixes.cpp)
