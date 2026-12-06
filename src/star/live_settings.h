@@ -32,7 +32,7 @@ namespace star
         std::atomic<int> aimLookPercent{100};   // the same for looking up and down
         // A reticle in the middle of the picture while a gun is out or a bow drawn (game_fixes.cpp, readInputHook;
         // drawn by pcsx2gs, HostStubs.cpp DrawReticle)
-        std::atomic<bool> reticle{true};
+        std::atomic<bool> reticle{false};
         // its look (reticle_style): 0 Automatic (each weapon's own), 1 a cross, 2 a dot, 3 a circle with a dot, 4 an empty circle
         std::atomic<int> reticleStyle{0};
         std::atomic<int> reticleSize{100}; // its size in percent (reticle_size), always about the same middle

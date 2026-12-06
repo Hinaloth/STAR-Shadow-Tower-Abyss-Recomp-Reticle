@@ -394,25 +394,6 @@ namespace star
             if (page.slider("aim_look_speed", look, letGo))
                 s.aimLookPercent.store(look);
             changed = changed || letGo;
-            bool reticle = s.reticle.load();
-            if (page.toggle("reticle", reticle))
-            {
-                s.reticle.store(reticle); // (game_fixes.cpp, readInputHook: from the next frame)
-                changed = true;
-            }
-            if (reticle)
-            {
-                int style = std::clamp(s.reticleStyle.load(), 0, 4); // (the table's order: auto, cross, dot, circle, ring)
-                if (page.combo("reticle_style", style, 320.0f))
-                {
-                    s.reticleStyle.store(style);
-                    changed = true;
-                }
-                int size = s.reticleSize.load();
-                if (page.slider("reticle_size", size, letGo)) // (with a gun out it changes as it is dragged)
-                    s.reticleSize.store(size);
-                changed = changed || letGo;
-            }
 
             if (changed)
                 save();
@@ -675,6 +656,26 @@ namespace star
                 s.mouseSlowdown.store(slow);
                 changed = true;
             }
+            // (pull request 4; on this page and off unless asked for: the user's, 2026-12-05)
+            bool reticle = s.reticle.load();
+            if (page.toggle("reticle", reticle))
+            {
+                s.reticle.store(reticle); // (game_fixes.cpp, readInputHook: from the next frame)
+                changed = true;
+            }
+            if (reticle)
+            {
+                int style = std::clamp(s.reticleStyle.load(), 0, 4); // (the table's order: auto, cross, dot, circle, ring)
+                if (page.combo("reticle_style", style, 320.0f))
+                {
+                    s.reticleStyle.store(style);
+                    changed = true;
+                }
+                int size = s.reticleSize.load();
+                if (page.slider("reticle_size", size, letGo)) // (with a gun out it changes as it is dragged)
+                    s.reticleSize.store(size);
+                changed = changed || letGo;
+            }
 
             if (changed)
                 save();
@@ -857,7 +858,7 @@ namespace star
             s.aimTurnPercent.store(std::clamp(std::atoi(turn), 25, 400));
         if (const char *look = std::getenv("STAR_AIM_LOOK"); look && *look)
             s.aimLookPercent.store(std::clamp(std::atoi(look), 25, 400));
-        s.reticle.store(envOn("STAR_RETICLE", true));
+        s.reticle.store(envOn("STAR_RETICLE", false));
         {
             const char *style = std::getenv("STAR_RETICLE_STYLE");
             const std::string value = style ? style : "";

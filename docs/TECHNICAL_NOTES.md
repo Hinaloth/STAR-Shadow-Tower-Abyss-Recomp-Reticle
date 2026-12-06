@@ -581,7 +581,8 @@ up to the game's own top speeds times the settings. Needs a control type that lo
 ### Reticle (`reticle`, `reticle_style`, `reticle_size`, `reticle_offset`; 2026-12-04)
 
 The game has no reticle. With `reticle` on, a small mark is drawn over the middle of the picture while a gun is out
-or a bow is drawn, and nowhere else.
+or a bow is drawn, and nowhere else. Contributed as pull request 4. Off unless the player turns it on, in every
+preset, and on the Experimental page (the maintainer's choice at the merge: it is not the game as it was made).
 
 - **When.** `readInputHook` (`game_fixes.cpp`, `reticleFrame`) looks at the weapon kind (player + 0x51c) and state
   (player + 0x555) every frame the player may act, for the pad and the mouse alike, and shows it for any state but
@@ -607,7 +608,7 @@ or a bow is drawn, and nowhere else.
   | 18 | Panzerfaust | cross | 0 |
   | 19 | Catapult Bow, Blaze / Frost Falconry (crossbows) | dot | 6 |
 
-  `kReticleWeapons`. The looks are the user's choice (the Grenade Launcher's and the Flintlock Gun's were not named
+  `kReticleWeapons`. The looks are the contributor's choice (the Grenade Launcher's and the Flintlock Gun's were not named
   and were chosen to match). Every kind was checked in play (2026-12-04); weapons of one kind share their look and
   their place (the variants of a weapon are items of their own of the same kind). `reticle_style` = auto uses them; cross, dot, circle (with a dot) or ring (empty) is
   the same look for every weapon. `reticle_size` (25-300%) scales every measure about the middle point, lines

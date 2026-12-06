@@ -1590,7 +1590,7 @@ namespace star
             const char *what;
         };
         // Every ranged kind with its weapons (items 800-1009: the definition's half word + 0x20; read from the game's own
-        // tables, 2026-12-04). The looks are the user's (2026-12-04): a dot for the precise ones, an empty circle for
+        // tables, 2026-12-04). The looks are the contributor's (2026-12-04): a dot for the precise ones, an empty circle for
         // those that spray ("spray and pray, it might not even need a reticle"), a cross for the Panzerfaust ("precise
         // but hits everything"), none for the SSG69, which has a scope of its own. The Grenade Launcher (a cross, as the
         // Panzerfaust) and the Flintlock Gun (a dot) were not named: chosen here.
